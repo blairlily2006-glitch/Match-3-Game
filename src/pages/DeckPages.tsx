@@ -4,6 +4,7 @@ import { ArrowLeft, Check, Gamepad2, Plus, Save, Trash2 } from 'lucide-react'
 import type { Deck, LevelRecord } from '../domain/models'
 import { deleteDeck, getDeck, listDecks, listProgress, saveDeck } from '../data/database'
 import { MediaTile } from '../components/MediaTile'
+import { autoCardStyleName } from '../data/stylize'
 
 function DeckCard({ deck, onDelete }: { deck: Deck; onDelete?: () => void }) {
   return (
@@ -67,7 +68,7 @@ export function DeckDetailPage() {
       <Link className="back-link" to="/decks"><ArrowLeft />我的卡组</Link>
       <div className="page-heading">
         <div><span className="eyebrow">CARD COLLECTION · {deck.cards.length} ITEMS</span>
-          <h1>{deck.name}</h1><p>统一风格 · {deck.style === 'sticker' ? '手绘贴纸' : deck.style === 'clay' ? '软糯黏土' : deck.style === 'plush' ? '毛绒玩偶' : '迷你潮玩'}</p></div>
+          <h1>{deck.name}</h1><p>统一风格 · {autoCardStyleName}</p></div>
         <div className="flex flex-wrap gap-2">
           <Link className="secondary-action" to={`/studio?deck=${deck.id}`}><Save />编辑卡片</Link>
           <Link className="primary compact" to={`/games?deck=${deck.id}`}><Gamepad2 />开始游戏</Link>
@@ -209,7 +210,7 @@ export function GameSelectPage() {
           </article>
           <article className="game-choice is-ready">
             <div className="game-choice__icon">🍬</div><span className="eyebrow">SWAP & MATCH</span>
-            <h2>消消乐</h2><p>交换相邻卡片，凑成三个相同图案。</p>
+            <h2>消消乐</h2><p>先点一张，再点相邻卡片，凑成三个相同图案就会消除。</p>
             <Link className="primary" to={`/games/match3/levels?deck=${selected || decks[0]?.id}`}>进入关卡</Link>
           </article>
         </div>
@@ -236,7 +237,7 @@ export function LevelMapPage() {
   return (
     <section className="page-wrap level-page">
       <Link className="back-link" to={`/games?deck=${deck.id}`}><ArrowLeft />小游戏</Link>
-      <div className="page-heading"><div><span className="eyebrow">{game === 'link' ? 'LINK THE MATCH' : 'SWAP & MATCH'}</span>
+      <div className="page-heading"><div><span className="eyebrow">{game === 'link' ? 'LINK THE MATCH' : 'THREE TO CLEAR'}</span>
         <h1>{game === 'link' ? '连连看关卡' : '消消乐关卡'}</h1><p>使用「{deck.name}」完成一场挑战。</p></div></div>
       <div className="level-map">
         {Array.from({ length: 10 }, (_, index) => {

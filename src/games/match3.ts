@@ -40,6 +40,18 @@ export function hasMatchAfterSwap(board: MatchBoard, rows: number, cols: number,
   return findMatchIndices(next, rows, cols).length > 0
 }
 
+export function findAvailableSwap(board: MatchBoard, rows: number, cols: number) {
+  for (let index = 0; index < board.length; index++) {
+    if (index % cols < cols - 1 && hasMatchAfterSwap(board, rows, cols, index, index + 1)) {
+      return [index, index + 1] as const
+    }
+    if (index < (rows - 1) * cols && hasMatchAfterSwap(board, rows, cols, index, index + cols)) {
+      return [index, index + cols] as const
+    }
+  }
+  return null
+}
+
 function createsMatchAt(board: MatchBoard, rows: number, cols: number, index: number, value: string) {
   const row = Math.floor(index / cols)
   const col = index % cols

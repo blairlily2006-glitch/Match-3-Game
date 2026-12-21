@@ -103,7 +103,8 @@ test('creates a photo deck and plays a real match-three move', async ({ page }) 
     buffer: Buffer.from(data, 'base64'),
   })))
   await expect(page.getByText('6 / 12 张')).toBeVisible()
-  await page.getByRole('button', { name: '生成统一风格卡片' }).click()
+  await expect(page.getByRole('heading', { name: '自动生成 泡泡动画 卡片' })).toBeVisible()
+  await expect(page.locator('.style-options')).toHaveCount(0)
   await expect(page.locator('.photo-preview.done')).toHaveCount(6, { timeout: 30000 })
   await page.getByRole('button', { name: '保存卡组' }).click()
   await expect(page).toHaveURL(/\/decks\/[a-f0-9-]+$/)
@@ -112,7 +113,8 @@ test('creates a photo deck and plays a real match-three move', async ({ page }) 
   await match3.getByRole('link', { name: '进入关卡' }).click()
   await page.locator('.level-node').first().click()
   await expect(page.locator('[data-testid="match3-cell"]')).toHaveCount(64)
-  await expect(page.getByRole('heading', { name: '交换卡片，冲高分' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '轻松三消' })).toBeVisible()
+  await expect(page.getByText('点一张')).toBeVisible()
 
   const move = await page.evaluate((): [number, number] | null => {
     const values = [...document.querySelectorAll<HTMLButtonElement>('[data-testid="match3-cell"]')]

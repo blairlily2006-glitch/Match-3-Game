@@ -3,32 +3,24 @@ interface Env {
   OPENAI_IMAGE_MODEL?: string
 }
 
-const stylePrompts: Record<string, string> = {
-  sticker: 'cute hand-drawn sticker illustration with soft pink outlines and pastel highlights',
-  clay: 'tiny rounded 3D clay collectible with a soft matte surface and pastel highlights',
-  plush: 'tiny soft plush toy collectible with visible cozy fabric texture and pastel accents',
-  'designer-toy': 'polished miniature designer vinyl toy collectible, rounded shapes and pastel accents',
-}
-
 export async function onRequestPost({ request, env }: { request: Request; env: Env }) {
   if (!env.OPENAI_API_KEY) return Response.json({ error: 'AI 服务尚未配置，当前使用演示模式。' }, { status: 503 })
   const incoming = await request.formData().catch(() => null)
   const image = incoming?.get('image')
-  const style = incoming?.get('style')
   if (!(image instanceof File) || !image.type.startsWith('image/')) {
     return Response.json({ error: '请上传有效的图片文件。' }, { status: 400 })
   }
   if (image.size > 5 * 1024 * 1024) {
     return Response.json({ error: '单张图片请小于 5 MB。' }, { status: 413 })
   }
-  const visualStyle = stylePrompts[String(style)] ?? stylePrompts.sticker
   const form = new FormData()
-  form.append('model', env.OPENAI_IMAGE_MODEL || 'gpt-image-2.6-flare')
+  form.append('model', env.OPENAI_IMAGE_MODEL || 'gpt-image-1')
   form.append('prompt', [
-    'Turn the provided photo into one single centered collectible game icon.',
-    `Art direction: ${visualStyle}.`,
-    'Keep the main subject recognizable and simplify it into a friendly cute illustration.',
-    'Use the same clean soft pastel palette, gentle shading, rounded silhouette, and delicate cream-pink sticker edge for every image in this card set.',
+    'Turn the provided photo into one single centered collectible game card illustration in the Bubble Play signature style.',
+    'Use a cute animated character and soft pastel collectible-toy look: rounded silhouette, clean cream-pink outline, gentle highlights, simple shapes, and polished details.',
+    'For a person, preserve the recognizable face shape, hairstyle, expression, outfit colors, and pose, but transform the person into a charming small cartoon character with friendly simplified facial features.',
+    'For an object, animal, food, or place, preserve its key silhouette and colors while turning it into a cute animated mascot-like card illustration.',
+    'Keep the same visual language for every image in this set so the cards feel like one coherent collection.',
     'Square composition, isolated subject on a very pale warm pink background. No text, no letters, no watermark, no collage, no extra objects, no outer card frame.',
   ].join(' '))
   form.append('image', image, image.name)

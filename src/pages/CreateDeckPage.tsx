@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react'
-import { ArrowRight, Camera, Check, ImagePlus, LoaderCircle, RefreshCw, Sparkles, X } from 'lucide-react'
+import { Camera, Check, ImagePlus, LoaderCircle, RefreshCw, Sparkles, X } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
-import type { Card, CardStyle, Deck } from '../domain/models'
+import type { Card, Deck } from '../domain/models'
 import { photoLimits } from '../domain/models'
 import { saveDeck } from '../data/database'
-import { cardStyles, stylizeMode, stylizePhoto } from '../data/stylize'
+import { autoCardStyle, autoCardStyleName, stylizeMode, stylizePhoto } from '../data/stylize'
 
 interface PhotoDraft {
   id: string
@@ -14,7 +14,7 @@ interface PhotoDraft {
   error?: string
 }
 
-function PhotoPreview({ blob, name, style }: { blob: Blob; name: string; style: CardStyle }) {
+function PhotoPreview({ blob, name }: { blob: Blob; name: string }) {
   const [url, setUrl] = useState('')
   useEffect(() => {
     const next = URL.createObjectURL(blob)
@@ -22,7 +22,7 @@ function PhotoPreview({ blob, name, style }: { blob: Blob; name: string; style: 
     return () => URL.revokeObjectURL(next)
   }, [blob])
   return (
-    <span className={`preview-tile style-${style}`}>
+    <span className="preview-tile style-sticker">
       {url && <img src={url} alt={name} />}
       <span className="media-tile__shine" />
     </span>
@@ -31,7 +31,6 @@ function PhotoPreview({ blob, name, style }: { blob: Blob; name: string; style: 
 
 export function CreateDeckPage() {
   const [photos, setPhotos] = useState<PhotoDraft[]>([])
-  const [style, setStyle] = useState<CardStyle>('sticker')
   const [deckName, setDeckName] = useState('')
   const [busy, setBusy] = useState(false)
   const [progress, setProgress] = useState(0)
@@ -40,8 +39,33 @@ export function CreateDeckPage() {
   const input = useRef<HTMLInputElement>(null)
   const camera = useRef<HTMLInputElement>(null)
   const navigate = useNavigate()
-  const generated = photos.length > 0 && photos.every(photo => photo.state === 'done')
-  const canGenerate = photos.length >= photoLimits.min && !busy
+  const generated = photos.length >= photoLimits.min && photos.every(photo => photo.state === 'done')
+
+  async function generateOne(photo: PhotoDraft) {
+    patchPhoto(photo.id, { state: 'working', error: undefined })
+    try {
+      const artwork = await stylizePhoto(photo.file)
+      patchPhoto(photo.id, { state: 'done', artwork: artwork === photo.file ? undefined : artwork })
+      return true
+    } catch (error) {
+      patchPhoto(photo.id, {
+        state: 'error',
+        error: error instanceof Error ? error.message : '生成失败',
+      })
+      return false
+    }
+  }
+
+  async function autoGenerate(drafts: PhotoDraft[]) {
+    setBusy(true)
+    setProgress(0)
+    setNotice('')
+    for (const [index, photo] of drafts.entries()) {
+      await generateOne(photo)
+      setProgress(index + 1)
+    }
+    setBusy(false)
+  }
 
   function addFiles(files: FileList | File[]) {
     if (busy) return
@@ -54,6 +78,7 @@ export function CreateDeckPage() {
     else if (valid.length < files.length) setNotice('只接受图片文件。')
     else setNotice('')
     setPhotos(current => [...current, ...accepted])
+    if (accepted.length > 0) void autoGenerate(accepted)
   }
 
   function onDrop(event: DragEvent<HTMLElement>) {
@@ -66,43 +91,11 @@ export function CreateDeckPage() {
     setPhotos(current => current.map(photo => photo.id === id ? { ...photo, ...patch } : photo))
   }
 
-  async function generateOne(photo: PhotoDraft, activeStyle: CardStyle) {
-    patchPhoto(photo.id, { state: 'working', error: undefined })
-    try {
-      const artwork = await stylizePhoto(photo.file, activeStyle)
-      patchPhoto(photo.id, { state: 'done', artwork: artwork === photo.file ? undefined : artwork })
-      return true
-    } catch (error) {
-      patchPhoto(photo.id, {
-        state: 'error',
-        error: error instanceof Error ? error.message : '生成失败',
-      })
-      return false
-    }
-  }
-
-  async function generateCards() {
-    if (!canGenerate || photos.length < photoLimits.min) {
-      if (photos.length < photoLimits.min) setNotice(`至少选择 ${photoLimits.min} 张图片，才能创建一套卡组。`)
-      return
-    }
-    const batch = photos
-    const activeStyle = style
-    setBusy(true)
-    setProgress(0)
-    setNotice('')
-    for (const [index, photo] of batch.entries()) {
-      await generateOne(photo, activeStyle)
-      setProgress(index + 1)
-    }
-    setBusy(false)
-  }
-
   async function retryPhoto(photo: PhotoDraft) {
     if (busy) return
     setBusy(true)
     setNotice('')
-    await generateOne(photo, style)
+    await generateOne(photo)
     setBusy(false)
   }
 
@@ -129,7 +122,7 @@ export function CreateDeckPage() {
     const deck: Deck = {
       id,
       name: deckName.trim() || '我的泡泡卡组',
-      style,
+      style: autoCardStyle,
       cards,
       createdAt: now,
       updatedAt: now,
@@ -173,7 +166,7 @@ export function CreateDeckPage() {
         <div className="photo-preview-grid">
           {photos.map(photo => <article className={`photo-preview ${photo.state}`} key={photo.id}>
             <div className="photo-preview__image">
-              <PhotoPreview blob={photo.artwork ?? photo.file} name={photo.file.name} style={style} />
+              <PhotoPreview blob={photo.artwork ?? photo.file} name={photo.file.name} />
               {photo.state === 'working' && <span className="photo-overlay"><LoaderCircle /></span>}
               {photo.state === 'done' && <span className="generated-check"><Check /></span>}
               {photo.state !== 'working' && !busy && <button className="remove-photo" aria-label={`移除${photo.file.name}`}
@@ -187,32 +180,19 @@ export function CreateDeckPage() {
         </div>
       </section>}
 
-      <section className="style-section">
-        <div className="section-caption"><div><h2>选定一套统一画风</h2>
-          <p>这套卡组里的每张卡片都会使用同一种风格。</p></div>
+      <section className="auto-style-section">
+        <div className="auto-style-icon"><Sparkles /></div>
+        <div className="auto-style-copy"><div className="section-caption"><div><h2>自动生成 {autoCardStyleName} 卡片</h2>
+          <p>导入后会自动处理，不需要手动选择画风。人物照片会变成可爱的动画小人物，整套卡组保持统一。</p></div>
           <span className={`mode-pill ${stylizeMode}`}>{stylizeMode === 'ai' ? 'AI 转绘已连接' : '本地卡片演示'}</span>
         </div>
-        <div className="style-options">
-          {cardStyles.map(item => <button key={item.id}
-            className={`style-option ${style === item.id ? 'selected' : ''}`}
-            aria-pressed={style === item.id} disabled={busy} onClick={() => {
-              if (style === item.id) return
-              setStyle(item.id)
-              setPhotos(current => current.map(photo => ({ ...photo, artwork: undefined, state: 'ready' })))
-            }}>
-            <span className="style-swatch">{item.swatch}</span><span><b>{item.name}</b><small>{item.description}</small></span>
-            {style === item.id && <Check className="style-check" />}
-          </button>)}
-        </div>
         {stylizeMode === 'demo' && <p className="demo-note">
-          演示模式会将原照片排进统一的粉彩收藏卡框中。连接安全的服务端 AI 后，才会生成插画版本。
+          本地演示模式会先把照片处理成统一的粉彩动画卡片；连接安全的服务端 AI 后，会生成更明显的插画人物效果。
         </p>}
-        <button className="generate-button" disabled={!canGenerate}
-          onClick={() => void generateCards()}>
-          {busy ? <LoaderCircle className="spin" /> : <Sparkles />}
-          {busy ? `正在逐张生成 ${progress} / ${photos.length}…` : '生成统一风格卡片'}
-          {!busy && <ArrowRight />}
-        </button>
+        {busy && <p className="auto-progress" role="status"><LoaderCircle className="spin" />正在自动生成动画卡片 {progress} / {photos.length}</p>}
+        {!busy && photos.length > 0 && photos.some(photo => photo.state === 'error') &&
+          <p className="auto-progress is-error" role="status">有卡片生成失败，请点击对应图片下方的重试。</p>}
+        </div>
         {notice && <p role="status" className="form-notice">{notice}</p>}
       </section>
 
