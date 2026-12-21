@@ -1,17 +1,18 @@
 import { expect, test, type Page } from '@playwright/test'
 
-async function checkLayout(page: Page) {
+async function checkLayout(page: Page, options: { allowVerticalOverflow?: boolean } = {}) {
   const size = await page.evaluate(() => ({
     extraWidth: document.documentElement.scrollWidth - innerWidth,
     extraHeight: document.documentElement.scrollHeight - innerHeight,
   }))
-  expect(size).toEqual({ extraWidth: 0, extraHeight: 0 })
+  expect(size.extraWidth).toBe(0)
+  if (!options.allowVerticalOverflow) expect(size.extraHeight).toBe(0)
   await expect(page.getByRole('heading', { level: 1 })).toBeInViewport({ ratio: 1 })
 }
 
 test('shell navigation and local preferences', async ({ page }, info) => {
   await page.goto('/')
-  await page.getByRole('link', { name: '创建卡组' }).waitFor()
+  await page.getByRole('link', { name: '做我的小卡片' }).waitFor()
   await page.evaluate(() => document.fonts.ready)
   await page.evaluate(() => Promise.all([...document.images].map(image => image.decode())))
   await checkLayout(page)
@@ -27,13 +28,13 @@ test('shell navigation and local preferences', async ({ page }, info) => {
   await expect(page.getByRole('checkbox', { name: '减少动态效果' })).toBeChecked()
   await page.getByRole('button', { name: '关闭设置' }).click()
   await page.getByRole('link', { name: '我的卡组' }).click()
-  await expect(page.getByText('还没有卡组')).toBeVisible()
+  await expect(page.getByRole('heading', { name: '第一套卡片，等你来做' })).toBeVisible()
   await checkLayout(page)
   await page.getByRole('link', { name: '创建卡组' }).click()
   await expect(page).toHaveURL(/\/create$/)
-  await expect(page.getByText('暂未开放')).toBeVisible()
-  await checkLayout(page)
-  await page.getByRole('link', { name: '返回大厅' }).click()
+  await expect(page.getByRole('heading', { name: '做一套泡泡卡片' })).toBeVisible()
+  await checkLayout(page, { allowVerticalOverflow: true })
+  await page.getByRole('link', { name: '大厅' }).click()
   await expect(page).toHaveURL(/\/$/)
 })
 
@@ -44,7 +45,7 @@ test('compact and landscape controls do not overlap', async ({ page }) => {
   for (const [width, height] of [[320, 568], [568, 320], [844, 390], [1024, 576], [1024, 768]] as const) {
     await page.setViewportSize({ width, height })
     await checkLayout(page)
-    for (const button of await page.locator('header a, header button:visible, main a').all()) {
+    for (const button of await page.locator('header a:visible, header button:visible, main a:visible').all()) {
       await button.click({ trial: true, timeout: 1500 })
     }
     const collision = await page.evaluate(() => {
@@ -63,18 +64,88 @@ test('blocked storage keeps the shell accessible and warns the user', async ({ p
   await page.goto('/')
   await expect(page.getByRole('status')).toContainText('本地存储不可用')
   await page.getByRole('link', { name: '我的卡组' }).click()
-  await expect(page.getByText('还没有卡组')).toBeVisible()
+  await expect(page.getByRole('heading', { name: '第一套卡片，等你来做' })).toBeVisible()
 })
 
 test('deep links have explicit placeholders or a recoverable 404', async ({ page }) => {
   for (const path of ['/studio', '/decks/test', '/games', '/games/link/levels',
     '/games/match3/play/1', '/games/link/result/10']) {
     await page.goto(path)
-    await expect(page.getByText('暂未开放')).toBeVisible()
+    await expect(page.getByText('暂未开放')).toHaveCount(0)
     await checkLayout(page)
   }
   for (const path of ['/missing', '/games/other/levels', '/games/link/play/11']) {
     await page.goto(path)
     await expect(page.getByRole('heading', { name: '页面不存在' })).toBeVisible()
   }
+})
+
+test('creates a photo deck and plays a real match-three move', async ({ page }) => {
+  await page.goto('/create')
+  const images = await page.evaluate(() => {
+    return ['#e87992', '#7db58b', '#9377c5', '#e4a94d', '#65a8c6', '#d17eb3'].map(color => {
+      const canvas = document.createElement('canvas')
+      canvas.width = 48
+      canvas.height = 48
+      const context = canvas.getContext('2d')!
+      context.fillStyle = color
+      context.fillRect(0, 0, 48, 48)
+      context.fillStyle = '#fff'
+      context.beginPath()
+      context.arc(24, 24, 12, 0, Math.PI * 2)
+      context.fill()
+      return canvas.toDataURL('image/png').split(',')[1]!
+    })
+  })
+  await page.locator('input[type="file"]').first().setInputFiles(images.map((data, index) => ({
+    name: `bubble-${index + 1}.png`,
+    mimeType: 'image/png',
+    buffer: Buffer.from(data, 'base64'),
+  })))
+  await expect(page.getByText('6 / 12 张')).toBeVisible()
+  await page.getByRole('button', { name: '生成统一风格卡片' }).click()
+  await expect(page.locator('.photo-preview.done')).toHaveCount(6, { timeout: 30000 })
+  await page.getByRole('button', { name: '保存卡组' }).click()
+  await expect(page).toHaveURL(/\/decks\/[a-f0-9-]+$/)
+  await page.getByRole('link', { name: /开始游戏/ }).click()
+  const match3 = page.getByRole('article').filter({ has: page.getByRole('heading', { name: '消消乐' }) })
+  await match3.getByRole('link', { name: '进入关卡' }).click()
+  await page.locator('.level-node').first().click()
+  await expect(page.locator('[data-testid="match3-cell"]')).toHaveCount(64)
+  await expect(page.getByRole('heading', { name: '交换卡片，冲高分' })).toBeVisible()
+
+  const move = await page.evaluate((): [number, number] | null => {
+    const values = [...document.querySelectorAll<HTMLButtonElement>('[data-testid="match3-cell"]')]
+      .map(cell => cell.getAttribute('aria-label') ?? '')
+    const matches = () => {
+      for (let row = 0; row < 8; row++) for (let col = 0; col < 8; col++) {
+        const index = row * 8 + col
+        if (col < 6 && values[index] === values[index + 1] && values[index] === values[index + 2]) return true
+        if (row < 6 && values[index] === values[index + 8] && values[index] === values[index + 16]) return true
+      }
+      return false
+    }
+    for (let index = 0; index < values.length; index++) {
+      for (const next of [index % 8 < 7 ? index + 1 : -1, index < 56 ? index + 8 : -1]) {
+        if (next < 0) continue
+        ;[values[index], values[next]] = [values[next]!, values[index]!]
+        const valid = matches()
+        ;[values[index], values[next]] = [values[next]!, values[index]!]
+        if (valid) return [index, next]
+      }
+    }
+    return null
+  })
+  expect(move).not.toBeNull()
+  const moveCount = page.locator('.match3-scoreline > span').nth(2).locator('b')
+  await expect(moveCount).toHaveText('22')
+  await page.locator('[data-testid="match3-cell"]').nth(move![0]).click()
+  await page.locator('[data-testid="match3-cell"]').nth(move![1]).click()
+  await expect(moveCount).toHaveText('21')
+  await expect(page.locator('.match3-scoreline > span').nth(1).locator('b')).not.toHaveText('0')
+  const boardSize = await page.locator('.match3-board').evaluate(board => ({
+    right: board.getBoundingClientRect().right,
+    viewport: window.innerWidth,
+  }))
+  expect(boardSize.right).toBeLessThanOrEqual(boardSize.viewport)
 })

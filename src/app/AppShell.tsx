@@ -1,6 +1,6 @@
 import { useRef } from 'react'
 import { Link, NavLink, Outlet } from 'react-router-dom'
-import { Gamepad2, Layers, Settings, Volume2, VolumeX, X } from 'lucide-react'
+import { Gamepad2, House, Layers, Settings, Volume2, VolumeX, X } from 'lucide-react'
 import { MotionConfig } from 'motion/react'
 import { usePreferences } from '../state/preferences'
 
@@ -78,13 +78,14 @@ export function AppShell() {
           <div className="clouds" />
         </div>
         <header className="topbar">
-          <Link className="brand" to="/" aria-label="MOMO PLAY">
+          <Link className="brand" to="/" aria-label="泡泡玩 BUBBLE PLAY">
             <img src={`${import.meta.env.BASE_URL}pad.webp`} alt="" />
-            <span>MOMO <b>PLAY</b></span>
+            <span>泡泡玩 <b>BUBBLE PLAY</b></span>
           </Link>
           <nav aria-label="主导航">
-            <NavLink to="/" end><Gamepad2 />游戏大厅</NavLink>
+            <NavLink to="/" end><House />大厅</NavLink>
             <NavLink to="/decks"><Layers />我的卡组</NavLink>
+            <NavLink to="/games"><Gamepad2 />玩一局</NavLink>
           </nav>
           <PreferencesMenu />
         </header>

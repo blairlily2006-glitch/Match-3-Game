@@ -1,4 +1,4 @@
-name: Publish MOMO PLAY
+name: Publish BUBBLE PLAY
 on:
   push:
     branches: [main]

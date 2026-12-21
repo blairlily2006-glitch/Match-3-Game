@@ -1,76 +1,87 @@
-# MOMO PLAY
+# 泡泡玩 BUBBLE PLAY
 
 Your Photos. Your Little Games.
 
-第一阶段只交付应用外壳、导航、响应式布局、偏好设置、路由和本地存储基础。
-首页插图为本地静态品牌素材，不是用户卡组。未接入上传、AI、卡组编辑、游戏或计分逻辑。
+泡泡玩是一款把自己的照片变成统一风格收藏卡片，并用这些卡片玩连连看和消消乐的轻量小游戏。
+
+## 已完成
+
+- 响应式大厅、创建页、卡片工坊、卡组详情和游戏流程
+- 支持拖拽、相册和电脑本地上传照片
+- 每组支持 6–12 张照片
+- 四种 Demo 卡通风格：3D 黏土、手绘贴纸、毛绒玩偶、迷你潮玩
+- 同一套卡组使用统一风格，并支持单张重新生成
+- 本地保存卡组、卡片图片、游戏进度和最佳成绩
+- 连连看：相同卡片连接路径最多两个转弯，支持提示、洗牌和倒计时
+- 消消乐：交换相邻卡片，三个及以上相同卡片消除，支持步数和目标分数
+- 两种游戏各有 10 个关卡，首关解锁，通关后解锁下一关
+- GitHub Pages 自动构建和发布
 
 ## 本地运行
 
-建议使用 Node.js 24 和 npm。在仓库根目录运行：
+建议使用 Node.js 22 或更高版本。在仓库根目录运行：
 
 ```sh
 npm ci
 npm run dev -- --host 127.0.0.1
 ```
 
-打开终端打印的地址，默认是 http://127.0.0.1:5173/ 。按 Ctrl+C 停止前台服务。
+打开终端打印的地址，默认是 `http://127.0.0.1:5173/`。
 
-当前 Windows 工作区已装好依赖，无全局 npm 时可直接启动：
+当前 Windows 工作区无全局 npm 时，也可以使用项目内命令：
 
 ```powershell
-node node_modules/vite/bin/vite.js --host 127.0.0.1
+node .tools/npm/bin/npm-cli.js run dev -- --host 127.0.0.1
 ```
 
-本机另有未入库的 npm 副本，可以用 `node .tools/npm/bin/npm-cli.js` 代替 `npm`。
-新克隆的仓库请使用常规 Node.js 和 npm 环境。
+## 项目结构
 
-## 文件和数据
+- `src/main.tsx`：React 入口和路由模式
+- `src/app/AppShell.tsx`：共享导航、音效和应用壳
+- `src/app/routes.tsx`：页面路由
+- `src/pages/CreateDeckPage.tsx`：照片上传和卡组创建
+- `src/pages/DeckPages.tsx`：卡组库、工坊和卡组详情
+- `src/pages/LinkGamePages.tsx`：连连看关卡地图、游戏和结算
+- `src/pages/Match3GamePage.tsx`：消消乐关卡地图、游戏和结算
+- `src/data/stylize.ts`：本地 Demo 卡片风格化和后端 AI 接口适配
+- `src/data/database.ts`：IndexedDB 本地数据存储
+- `src/games/`：连连看、消消乐和关卡逻辑
+- `src/styles.css`：主题样式和手机、平板、电脑端响应式布局
+- `tests/`：单元测试和 Playwright 三端测试
 
-- `src/main.tsx`：React 与 BrowserRouter 入口。
-- `src/app/AppShell.tsx`：共享导航、偏好弹窗、音效与减少动态效果。
-- `src/app/routes.tsx`、`src/pages/ShellPages.tsx`：路由、首页、空状态与未开放提示。
-- `src/styles.css`：Tailwind CSS、主题和响应式布局。默认手机底部导航，从 720px 起为平板顶部导航，从 1024px 起为宽屏布局；矮横屏另有规则。
-- `src/domain/models.ts`：卡片、卡组、风格、游戏、关卡和记录类型。照片数量限制仅定义常量，后续上传阶段加入运行时校验。
-- `src/data/database.ts`：IndexedDB `momo-play` v1。`decks` 保存卡组与卡片元信息，`images` 按 ID 保存 Blob，`progress` 按 `[game, level]` 保存独立纪录，`settings` 保存偏好。
-- `src/state/preferences.ts`：Zustand 偏好状态与 IndexedDB 读写。存储被禁用时仅在内存中生效。
-- `public/`：本地 WebP 插图和图标，无外部图片请求。
+数据保存在当前浏览器的当前来源下，不会自动跨设备同步。为了兼容之前的本地版本，IndexedDB 数据库仍使用 `momo-play` 名称。
 
-三端共用前端代码和数据模型。数据仅保存在当前浏览器的当前来源下，不会自动跨设备或跨域名同步。清除网站数据会一并清除本地记录。
-本阶段无需任何 API Key。未来 AI 密钥只允许配置在后端，不得使用 `VITE_` 前缀暴露给客户端。
+## AI 图片生成
 
-## 路由
+当前默认使用明确标记的本地 Demo 模式：它会把用户图片处理成统一的卡片视觉效果，不需要 API Key。
 
-| 路径 | 当前状态 |
-| --- | --- |
-| `/` | 大厅外壳 |
-| `/decks` | 我的卡组空状态 |
-| `/create`、`/studio`、`/decks/:deckId` | 创建、工坊、详情占位 |
-| `/games` | 游戏选择占位 |
-| `/games/:game/levels` | 关卡地图占位 |
-| `/games/:game/play/:level`、`/games/:game/result/:level` | 游戏、结算占位 |
+如需接入真实后端 AI 服务，请在部署平台配置后端环境变量，并让后端提供一个返回卡片图片的接口。前端支持通过：
 
-`:game` 仅接受 `link` 和 `match3`，`:level` 仅接受 `1` 到 `10`。无效地址显示返回大厅入口。
-根路径部署使用 BrowserRouter，需配置 SPA 回退到 `index.html`。
+```text
+VITE_STYLIZE_ENDPOINT=/api/stylize
+```
+
+指定接口地址。AI 密钥必须保存在后端环境变量中，不能放在前端或使用 `VITE_` 前缀暴露。
 
 ## GitHub Pages
 
-推送到 `main` 后，GitHub Actions 自动测试、构建并发布到
-https://blairlily2006-glitch.github.io/Match-3-Game/ 。
-子目录部署使用 HashRouter（例如 `#/decks`），支持直接刷新。
-本地可用 `npm run build -- --base=/Match-3-Game/` 构建，再用
-`npm run preview -- --base=/Match-3-Game/` 预览。
+推送到 `main` 后，GitHub Actions 会自动检查、构建并发布到：
+
+`https://blairlily2006-glitch.github.io/Match-3-Game/`
+
+子目录部署使用 HashRouter，例如：
+
+```text
+https://blairlily2006-glitch.github.io/Match-3-Game/#/create
+```
 
 ## 验证
 
 ```sh
-npm run build
+npm run check
 npm test
-npx playwright install chromium
+npm run build
 npm run test:ui
 ```
 
-若已安装 Chrome，可以跳过下载 Chromium，在 PowerShell 执行 `$env:PLAYWRIGHT_CHANNEL='chrome'` 后运行浏览器测试。
-Playwright 使用 `127.0.0.1:5173`，本地若已有该项目的开发服务会直接复用。
-`tests/storage.test.ts` 验证数据库，`tests/shell.spec.ts` 检查导航、设置、异常存储、路由和三端布局。
-浏览器测试截图在 `test-results/`，不入库。
+Playwright 测试覆盖手机、平板和桌面尺寸，以及上传、生成卡片、保存卡组、进入游戏和真实操作流程。
