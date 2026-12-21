@@ -1,5 +1,11 @@
 import { expect, it } from 'vitest'
-import { findMatchIndices, hasMatchAfterSwap, makeMatchBoard, resolveMatchSwap } from '../src/games/match3'
+import {
+  findMatchIndices,
+  hasMatchAfterSwap,
+  makeMatchBoard,
+  resolveMatchSwap,
+  tileSpecial,
+} from '../src/games/match3'
 
 it('finds horizontal and vertical runs without counting their intersection twice', () => {
   const board = [
@@ -35,4 +41,34 @@ it('starts with a full board, no free matches, and at least one legal move', () 
     (index % 8 < 7 && hasMatchAfterSwap(board, 8, 8, index, index + 1)) ||
     (index < 56 && hasMatchAfterSwap(board, 8, 8, index, index + 8)))
   expect(hasMove).toBe(true)
+})
+
+it('creates a line-clearing special when a swap makes four in a row', () => {
+  const board = [
+    'e', 'e', 'b', 'e', 'b',
+    'b', 'b', 'e', 'a', 'b',
+    'e', 'e', 'd', 'd', 'c',
+    'd', 'c', 'b', 'd', 'b',
+    'd', 'a', 'e', 'c', 'a',
+  ]
+
+  const result = resolveMatchSwap(board, 5, 5, 2, 7, ['a', 'b', 'c', 'd', 'e'], () => 0.2)
+
+  expect(result?.steps[0]?.specials).toEqual([{ index: 2, kind: 'row' }])
+  expect(tileSpecial(result?.steps[0]?.clearedBoard[2])).toBe('row')
+})
+
+it('creates a color-clearing special when a swap makes five in a row', () => {
+  const board = [
+    'c', 'c', 'b', 'c', 'd',
+    'd', 'a', 'b', 'c', 'e',
+    'b', 'd', 'c', 'b', 'c',
+    'a', 'a', 'c', 'c', 'b',
+    'd', 'a', 'd', 'c', 'd',
+  ]
+
+  const result = resolveMatchSwap(board, 5, 5, 12, 13, ['a', 'b', 'c', 'd', 'e'], () => 0.2)
+
+  expect(result?.steps[0]?.specials).toEqual([{ index: 13, kind: 'color' }])
+  expect(tileSpecial(result?.steps[0]?.clearedBoard[13])).toBe('color')
 })

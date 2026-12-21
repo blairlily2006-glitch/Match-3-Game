@@ -210,7 +210,7 @@ export function GameSelectPage() {
           </article>
           <article className="game-choice is-ready">
             <div className="game-choice__icon">🍬</div><span className="eyebrow">SWAP & MATCH</span>
-            <h2>消消乐</h2><p>先点一张，再点相邻卡片，凑成三个相同图案就会消除。</p>
+            <h2>消消乐</h2><p>滑动相邻卡片，三个相同图案会消除，还能触发连锁和特殊卡片。</p>
             <Link className="primary" to={`/games/match3/levels?deck=${selected || decks[0]?.id}`}>进入关卡</Link>
           </article>
         </div>

@@ -821,6 +821,7 @@ dialog::backdrop { background: #55336140; backdrop-filter: blur(5px); }
 }
 .match3-scoreline > span + span { border-left: 1px solid #f0e5eb; }
 .match3-scoreline svg { width: 15px; height: 15px; color: #cc8b55; }
+.match3-scoreline__icon { color: #e5ad45; font-size: 13px; line-height: 1; }
 .match3-scoreline small { font-size: 10px; white-space: nowrap; }
 .match3-scoreline b { overflow: hidden; color: #5e4d63; font: 700 15px/1 var(--display); text-overflow: ellipsis; }
 .match3-board {
@@ -836,6 +837,7 @@ dialog::backdrop { background: #55336140; backdrop-filter: blur(5px); }
   box-shadow: inset 0 3px 4px #fff, 0 5px 0 #d2bbd2, 0 10px 18px #73516c20;
 }
 .match3-cell {
+  position: relative;
   min-width: 0;
   min-height: 0;
   display: grid;
@@ -846,7 +848,8 @@ dialog::backdrop { background: #55336140; backdrop-filter: blur(5px); }
   border-radius: clamp(5px, 1.5vw, 10px);
   background: linear-gradient(145deg, #fffefd, #fff5f7 70%, #f6e8f0);
   box-shadow: 0 2px 0 #d9c3d1, inset 0 1px 1px #fff;
-  transition: transform .15s, border-color .15s, box-shadow .15s;
+  touch-action: none;
+  transition: transform .15s, border-color .15s, box-shadow .15s, opacity .15s;
 }
 .match3-cell img {
   width: 100%;
@@ -856,6 +859,45 @@ dialog::backdrop { background: #55336140; backdrop-filter: blur(5px); }
   user-select: none;
   pointer-events: none;
 }
+.match3-cell:not(.clearing) { animation: match3-pop .22s ease both; }
+.match3-cell.clearing {
+  opacity: .3;
+  border-color: #fff;
+  background: #fff8fc;
+  box-shadow: 0 0 0 2px #ffe1ef, inset 0 1px 1px #fff;
+  animation: match3-clear .22s ease-in-out infinite alternate;
+}
+.match3-cell.clearing::after {
+  content: '✦';
+  color: #ef9fbd;
+  font-size: clamp(12px, 2.5vw, 23px);
+}
+.match3-special-mark {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  z-index: 1;
+  width: 21px;
+  height: 21px;
+  display: grid;
+  place-items: center;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 900;
+  line-height: 1;
+  text-shadow: 0 1px 2px #5b496688;
+  box-shadow: 0 2px 4px #6d536440;
+}
+.match3-cell.special-row { border-color: #ed9bb4; box-shadow: 0 0 0 2px #ffd4e0, 0 2px 0 #dfa0b4; }
+.match3-cell.special-row .match3-special-mark { background: #ed83a4; }
+.match3-cell.special-column { border-color: #80b89c; box-shadow: 0 0 0 2px #d2f0dc, 0 2px 0 #82ab93; }
+.match3-cell.special-column .match3-special-mark { background: #68a684; }
+.match3-cell.special-bomb { border-color: #9c7bd8; box-shadow: 0 0 0 2px #e5d9ff, 0 2px 0 #8b70c4; }
+.match3-cell.special-bomb .match3-special-mark { background: #8f68cf; }
+.match3-cell.special-color { border-color: #e3a849; box-shadow: 0 0 0 2px #ffe9b5, 0 2px 0 #d6a044; }
+.match3-cell.special-color .match3-special-mark { background: #d99532; }
 .match3-cell.selected {
   z-index: 1;
   transform: scale(.91);
@@ -925,6 +967,14 @@ dialog::backdrop { background: #55336140; backdrop-filter: blur(5px); }
 @keyframes hint-pulse {
   0%, 100% { transform: scale(1); }
   50% { transform: scale(.94); }
+}
+@keyframes match3-clear {
+  from { transform: scale(.86) rotate(-2deg); }
+  to { transform: scale(1.02) rotate(2deg); }
+}
+@keyframes match3-pop {
+  from { opacity: .25; transform: translateY(-7px) scale(.88); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
 }
 .play-status { display: flex; justify-content: space-between; margin: 0 2px 11px; color: #8a798c; font-size: 12px; }
 .play-status b { color: #69566e; }
@@ -1116,6 +1166,26 @@ dialog::backdrop { background: #55336140; backdrop-filter: blur(5px); }
   .lobby .illustration { width: min(100%, 500px); }
   .lobby-collection { max-width: 1000px; }
   .play-board { width: min(100%, 650px); }
+}
+@media (min-width: 1200px) {
+  .match3-board { width: min(100%, max(300px, min(560px, calc(100dvh - 440px)))); }
+}
+@media (min-width: 720px) and (max-width: 1199px) and (min-height: 581px) {
+  .topbar {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto auto;
+    column-gap: 16px;
+    row-gap: 2px;
+  }
+  .brand { grid-column: 1; grid-row: 1; }
+  .topbar > div { grid-column: 2; grid-row: 1; }
+  .topbar nav {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    justify-self: center;
+    width: min(420px, 100%);
+  }
+  .topbar nav a { height: 38px; }
 }
 @media (max-height: 700px) and (min-width: 720px) {
   .lobby { gap: 14px; }

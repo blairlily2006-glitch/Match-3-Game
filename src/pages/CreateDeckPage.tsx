@@ -139,7 +139,7 @@ export function CreateDeckPage() {
     <section className="page-wrap create-page">
       <div className="page-heading">
         <div><span className="eyebrow">MAKE YOUR OWN SET</span><h1>做一套泡泡卡片</h1>
-          <p>挑 6–12 张照片，统一变成软萌的小图鉴。</p></div>
+          <p>挑 6–12 张照片，统一变成可爱的手绘小图鉴。</p></div>
       </div>
 
       <input ref={input} hidden type="file" accept="image/*" multiple
@@ -183,11 +183,11 @@ export function CreateDeckPage() {
       <section className="auto-style-section">
         <div className="auto-style-icon"><Sparkles /></div>
         <div className="auto-style-copy"><div className="section-caption"><div><h2>自动生成 {autoCardStyleName} 卡片</h2>
-          <p>导入后会自动处理，不需要手动选择画风。人物照片会变成可爱的动画小人物，整套卡组保持统一。</p></div>
+          <p>导入后会自动处理，不需要手动选择画风。人物照片会变成可爱的手绘小人物，整套卡组保持统一。</p></div>
           <span className={`mode-pill ${stylizeMode}`}>{stylizeMode === 'ai' ? 'AI 转绘已连接' : '本地卡片演示'}</span>
         </div>
         {stylizeMode === 'demo' && <p className="demo-note">
-          本地演示模式会先把照片处理成统一的粉彩动画卡片；连接安全的服务端 AI 后，会生成更明显的插画人物效果。
+          本地演示模式会把照片处理成保留原色的统一手绘卡片；连接安全的服务端 AI 后，会生成更明显的手绘插画人物效果。
         </p>}
         {busy && <p className="auto-progress" role="status"><LoaderCircle className="spin" />正在自动生成动画卡片 {progress} / {photos.length}</p>}
         {!busy && photos.length > 0 && photos.some(photo => photo.state === 'error') &&

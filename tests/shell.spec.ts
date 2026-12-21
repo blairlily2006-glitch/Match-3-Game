@@ -42,7 +42,7 @@ test('compact and landscape controls do not overlap', async ({ page }) => {
   await page.goto('/')
   await page.locator('.brand').waitFor()
   await page.evaluate(() => document.fonts.ready)
-  for (const [width, height] of [[320, 568], [568, 320], [844, 390], [1024, 576], [1024, 768]] as const) {
+  for (const [width, height] of [[320, 568], [568, 320], [820, 1180], [844, 390], [1024, 576], [1024, 768]] as const) {
     await page.setViewportSize({ width, height })
     await checkLayout(page)
     for (const button of await page.locator('header a:visible, header button:visible, main a:visible').all()) {
@@ -54,6 +54,12 @@ test('compact and landscape controls do not overlap', async ({ page }) => {
       return controls.top < nav.bottom && controls.bottom > nav.top && controls.left < nav.right
     })
     expect(collision, `${width}x${height}`).toBe(false)
+    const brandOverlap = await page.evaluate(() => {
+      const brand = document.querySelector('.brand > span')!.getBoundingClientRect()
+      const nav = document.querySelector('nav')!.getBoundingClientRect()
+      return brand.right > nav.left && brand.top < nav.bottom && brand.bottom > nav.top
+    })
+    expect(brandOverlap, `brand text overlaps navigation at ${width}x${height}`).toBe(false)
   }
 })
 
@@ -80,7 +86,7 @@ test('deep links have explicit placeholders or a recoverable 404', async ({ page
   }
 })
 
-test('creates a photo deck and plays a real match-three move', async ({ page }) => {
+test('creates a photo deck and plays a real match-three move', async ({ page }, info) => {
   await page.goto('/create')
   const images = await page.evaluate(() => {
     return ['#e87992', '#7db58b', '#9377c5', '#e4a94d', '#65a8c6', '#d17eb3'].map(color => {
@@ -103,7 +109,7 @@ test('creates a photo deck and plays a real match-three move', async ({ page }) 
     buffer: Buffer.from(data, 'base64'),
   })))
   await expect(page.getByText('6 / 12 张')).toBeVisible()
-  await expect(page.getByRole('heading', { name: '自动生成 泡泡动画 卡片' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '自动生成 泡泡手绘 卡片' })).toBeVisible()
   await expect(page.locator('.style-options')).toHaveCount(0)
   await expect(page.locator('.photo-preview.done')).toHaveCount(6, { timeout: 30000 })
   await page.getByRole('button', { name: '保存卡组' }).click()
@@ -114,7 +120,21 @@ test('creates a photo deck and plays a real match-three move', async ({ page }) 
   await page.locator('.level-node').first().click()
   await expect(page.locator('[data-testid="match3-cell"]')).toHaveCount(64)
   await expect(page.getByRole('heading', { name: '轻松三消' })).toBeVisible()
-  await expect(page.getByText('点一张')).toBeVisible()
+  await expect(page.getByRole('status')).toContainText('滑动一张卡片')
+  const playArea = await page.evaluate(() => {
+    const board = document.querySelector('.match3-board')!.getBoundingClientRect()
+    const footer = document.querySelector('.match3-footer')!.getBoundingClientRect()
+    return {
+      boardWidth: board.width,
+      boardBottom: board.bottom,
+      footerBottom: footer.bottom,
+      viewportHeight: window.innerHeight,
+    }
+  })
+  expect(playArea.boardWidth).toBeGreaterThan(250)
+  expect(playArea.boardBottom).toBeLessThanOrEqual(playArea.viewportHeight)
+  expect(playArea.footerBottom).toBeLessThanOrEqual(playArea.viewportHeight)
+  await page.screenshot({ path: info.outputPath('match3.png') })
 
   const move = await page.evaluate((): [number, number] | null => {
     const values = [...document.querySelectorAll<HTMLButtonElement>('[data-testid="match3-cell"]')]
@@ -141,8 +161,16 @@ test('creates a photo deck and plays a real match-three move', async ({ page }) 
   expect(move).not.toBeNull()
   const moveCount = page.locator('.match3-scoreline > span').nth(2).locator('b')
   await expect(moveCount).toHaveText('22')
-  await page.locator('[data-testid="match3-cell"]').nth(move![0]).click()
-  await page.locator('[data-testid="match3-cell"]').nth(move![1]).click()
+  const source = page.locator('[data-testid="match3-cell"]').nth(move![0])
+  const target = page.locator('[data-testid="match3-cell"]').nth(move![1])
+  const sourceBox = await source.boundingBox()
+  const targetBox = await target.boundingBox()
+  expect(sourceBox).not.toBeNull()
+  expect(targetBox).not.toBeNull()
+  await page.mouse.move(sourceBox!.x + sourceBox!.width / 2, sourceBox!.y + sourceBox!.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(targetBox!.x + targetBox!.width / 2, targetBox!.y + targetBox!.height / 2, { steps: 5 })
+  await page.mouse.up()
   await expect(moveCount).toHaveText('21')
   await expect(page.locator('.match3-scoreline > span').nth(1).locator('b')).not.toHaveText('0')
   const boardSize = await page.locator('.match3-board').evaluate(board => ({

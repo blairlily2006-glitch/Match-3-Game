@@ -1,9 +1,18 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { ArrowLeft, ArrowRight, Clock3, Lightbulb, RotateCw, Target } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Clock3, Lightbulb, RotateCw } from 'lucide-react'
 import type { Deck } from '../domain/models'
 import { getDeck, getImage } from '../data/database'
-import { findAvailableSwap, hasMatchAfterSwap, isAdjacent, makeMatchBoard, resolveMatchSwap, type MatchBoard } from '../games/match3'
+import {
+  findAvailableSwap,
+  isAdjacent,
+  makeMatchBoard,
+  resolveMatchSwap,
+  tileCardId,
+  tileSpecial,
+  type MatchBoard,
+  type TileSpecial,
+} from '../games/match3'
 
 function useMatchArt(deck?: Deck) {
   const [art, setArt] = useState<Record<string, string>>({})
@@ -25,6 +34,17 @@ function useMatchArt(deck?: Deck) {
   return art
 }
 
+function wait(milliseconds: number) {
+  return new Promise<void>(resolve => window.setTimeout(resolve, milliseconds))
+}
+
+const specialNames: Record<TileSpecial, string> = {
+  row: '横向清除',
+  column: '纵向清除',
+  bomb: '范围爆炸',
+  color: '同色清除',
+}
+
 export function Match3GamePage() {
   const { level: rawLevel = '1' } = useParams()
   const level = Number(rawLevel)
@@ -42,6 +62,9 @@ export function Match3GamePage() {
   const [hinted, setHinted] = useState<number[]>([])
   const [notice, setNotice] = useState('')
   const startedAt = useRef(Date.now())
+  const busyRef = useRef(false)
+  const gestureRef = useRef<{ index: number; x: number; y: number } | null>(null)
+  const swipeHandledRef = useRef(false)
   const art = useMatchArt(deck)
   const cols = 8
   const rows = 8
@@ -50,8 +73,17 @@ export function Match3GamePage() {
 
   useEffect(() => { void getDeck(deckId).then(setDeck).catch(() => setDeck(undefined)) }, [deckId])
   useEffect(() => {
-    if (deck) setBoard(makeMatchBoard(deck.cards.map(card => card.id), rows, cols))
-  }, [deck])
+    if (!deck) return
+    setBoard(makeMatchBoard(deck.cards.map(card => card.id), rows, cols))
+    startedAt.current = Date.now()
+    setMoves(Math.max(12, 22 - (level - 1)))
+    setScore(0)
+    setSeconds(0)
+    setEnded(false)
+    setSelected(null)
+    setHinted([])
+    setNotice('滑动一张卡片，和相邻卡片交换位置。')
+  }, [deck, level])
 
   useEffect(() => {
     if (!deck || ended || complete) return
@@ -76,12 +108,73 @@ export function Match3GamePage() {
     <Link className="primary" to={`/games?deck=${deck.id}`}>返回小游戏</Link>
   </section>
 
+  async function swapTiles(from: number, to: number) {
+    if (!deck || busyRef.current || ended || complete || !isAdjacent(from, to, cols)) return
+    const original = [...board]
+    const swapped = [...original]
+    ;[swapped[from], swapped[to]] = [swapped[to]!, swapped[from]!]
+    busyRef.current = true
+    setBusy(true)
+    setSelected(null)
+    setHinted([])
+    setBoard(swapped)
+    setNotice('交换中…')
+    await wait(130)
+
+    const resolution = resolveMatchSwap(
+      original,
+      rows,
+      cols,
+      from,
+      to,
+      deck.cards.map(card => card.id),
+    )
+    if (!resolution) {
+      setNotice('这次没有凑成三个，卡片回到原位。')
+      await wait(260)
+      setBoard(original)
+      setBusy(false)
+      busyRef.current = false
+      setNotice('试试滑动另一组相邻卡片。')
+      return
+    }
+
+    let earned = 0
+    for (const step of resolution.steps) {
+      setBoard(step.clearedBoard)
+      setNotice(step.cascade > 1
+        ? `连锁消除 ×${step.cascade}，再清掉 ${step.cleared.length} 张！`
+        : `消除 ${step.cleared.length} 张卡片${step.specials.length > 0 ? '，生成特殊卡片！' : '！'}`)
+      await wait(220)
+      setBoard(step.board)
+      earned += step.cleared.length * 50 + step.specials.length * 80 + Math.max(0, step.cascade - 1) * 120
+      await wait(150)
+    }
+
+    const nextScore = score + earned
+    const nextMoves = Math.max(0, moves - 1)
+    setBoard(resolution.board)
+    setScore(nextScore)
+    setMoves(nextMoves)
+
+    if (nextScore < goal && !findAvailableSwap(resolution.board, rows, cols)) {
+      setBoard(makeMatchBoard(deck.cards.map(card => card.id), rows, cols))
+      setNotice('没有可用组合，已经自动洗牌。')
+    } else {
+      setNotice(`本次获得 ${earned} 分，继续找三个相同的卡片。`)
+    }
+
+    if (nextMoves === 0 && nextScore < goal) setEnded(true)
+    setBusy(false)
+    busyRef.current = false
+  }
+
   function chooseTile(index: number) {
-    if (!deck || busy || ended || complete) return
+    if (!deck || busyRef.current || ended || complete || !board[index]) return
     setHinted([])
     if (selected === null) {
       setSelected(index)
-      setNotice('已选中，点一个带亮边的相邻卡片进行交换。')
+      setNotice('已选中，点击或滑动相邻卡片进行交换。')
       return
     }
     if (selected === index) {
@@ -91,66 +184,60 @@ export function Match3GamePage() {
     }
     if (!isAdjacent(selected, index, cols)) {
       setSelected(index)
-      setNotice('请点相邻的卡片交换。')
+      setNotice('请选择相邻的卡片。')
       return
     }
-    const from = selected
-    setBusy(true)
-    const activeDeck = deck
-    if (!hasMatchAfterSwap(board, rows, cols, from, index)) {
-      const swapped = [...board]
-      ;[swapped[from], swapped[index]] = [swapped[index]!, swapped[from]!]
-      setBoard(swapped)
-      setNotice('这两张没有凑成三个相同图案，卡片会回到原位。')
-      window.setTimeout(() => {
-        setBoard(board)
-        setSelected(null)
-        setBusy(false)
-        setNotice('再试试其他相邻卡片。')
-      }, 360)
-      return
-    }
-    setNotice('正在消除…')
-    window.setTimeout(() => {
-      const resolution = resolveMatchSwap(board, rows, cols, from, index, activeDeck.cards.map(card => card.id))
-      if (resolution) {
-        const earned = resolution.matched * 50 + Math.max(0, resolution.cascades - 1) * 100
-        const nextScore = score + earned
-        setBoard(resolution.board)
-        setScore(nextScore)
-        setMoves(value => {
-          if (value <= 1 && nextScore < goal) setEnded(true)
-          return Math.max(0, value - 1)
-        })
-        setNotice(`消除了 ${resolution.matched} 张卡片，获得 ${earned} 分！`)
-      }
-      setSelected(null)
-      setBusy(false)
-    }, 220)
+    void swapTiles(selected, index)
   }
 
-  function reshuffle() {
-    if (!deck) return
-    setBoard(makeMatchBoard(deck.cards.map(card => card.id), rows, cols))
-    setSelected(null)
-    setHinted([])
-    setNotice('棋盘已重新洗牌。')
+  function onPointerDown(index: number, event: ReactPointerEvent<HTMLButtonElement>) {
+    if (event.pointerType === 'mouse' && event.button !== 0) return
+    if (busyRef.current || ended || complete || !board[index]) return
+    gestureRef.current = { index, x: event.clientX, y: event.clientY }
+    event.currentTarget.setPointerCapture?.(event.pointerId)
+  }
+
+  function onPointerUp(index: number, event: ReactPointerEvent<HTMLButtonElement>) {
+    const gesture = gestureRef.current
+    gestureRef.current = null
+    if (!gesture || gesture.index !== index) return
+    const dx = event.clientX - gesture.x
+    const dy = event.clientY - gesture.y
+    if (Math.max(Math.abs(dx), Math.abs(dy)) < 18) return
+    const row = Math.floor(index / cols)
+    const col = index % cols
+    const nextRow = Math.abs(dx) > Math.abs(dy) ? row : row + (dy > 0 ? 1 : -1)
+    const nextCol = Math.abs(dx) > Math.abs(dy) ? col + (dx > 0 ? 1 : -1) : col
+    if (nextRow < 0 || nextRow >= rows || nextCol < 0 || nextCol >= cols) return
+    swipeHandledRef.current = true
+    window.setTimeout(() => { swipeHandledRef.current = false }, 450)
+    void swapTiles(index, nextRow * cols + nextCol)
   }
 
   function showHint() {
+    if (busyRef.current || ended || complete) return
     const move = findAvailableSwap(board, rows, cols)
     if (!move) {
-      setNotice('暂时没有找到可消除的组合，试试换一组。')
+      setNotice('暂时没有找到可消除的组合，点击换一组。')
       return
     }
     setSelected(null)
     setHinted([...move])
-    setNotice('提示：先点亮的卡片，再点它旁边那张。')
+    setNotice('提示：滑动亮起的卡片，交换后就能消除。')
     window.setTimeout(() => setHinted([]), 1800)
   }
 
-  const neighborIndices = selected === null ? [] :
-    board.map((_, index) => index).filter(index => isAdjacent(selected, index, cols))
+  function reshuffle() {
+    if (!deck || busyRef.current || ended || complete) return
+    setBoard(makeMatchBoard(deck.cards.map(card => card.id), rows, cols))
+    setSelected(null)
+    setHinted([])
+    setNotice('棋盘已重新洗牌，继续寻找三个相同图案。')
+  }
+
+  const neighborIndices = selected === null
+    ? []
+    : board.map((_, index) => index).filter(index => isAdjacent(selected, index, cols))
 
   return (
     <section className="play-page match3-page">
@@ -165,29 +252,41 @@ export function Match3GamePage() {
       <div className="match3-howto" aria-label="消消乐玩法">
         <span className="match3-howto__title">怎么玩</span>
         <ol>
-          <li><b>1</b><span>点一张</span></li><ArrowRight aria-hidden="true" />
-          <li><b>2</b><span>点相邻卡片</span></li><ArrowRight aria-hidden="true" />
-          <li><b>3</b><span>三个相同就消除</span></li>
+          <li><b>1</b><span>滑动交换</span></li><ArrowRight aria-hidden="true" />
+          <li><b>2</b><span>三个相同</span></li><ArrowRight aria-hidden="true" />
+          <li><b>3</b><span>消除下落</span></li>
         </ol>
       </div>
       <div className="match3-scoreline">
-        <span><Target /><small>目标</small><b>{goal.toLocaleString()}</b></span>
+        <span><span className="match3-scoreline__icon">★</span><small>目标</small><b>{goal.toLocaleString()}</b></span>
         <span><small>当前</small><b>{score.toLocaleString()}</b></span>
         <span><small>步数</small><b>{moves}</b></span>
       </div>
       <div className="match3-board" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
-        {board.map((cardId, index) => {
-          const card = deck.cards.find(item => item.id === cardId)
-          return <button key={index} data-testid="match3-cell"
-            className={`match3-cell ${selected === index ? 'selected' : ''} ${neighborIndices.includes(index) ? 'neighbor' : ''} ${hinted.includes(index) ? 'hinted' : ''}`}
-            aria-label={card?.name ?? '卡片'} aria-pressed={selected === index}
-            disabled={busy || ended || complete} onClick={() => chooseTile(index)}>
+        {board.map((tile, index) => {
+          const card = deck.cards.find(item => item.id === tileCardId(tile))
+          const special = tileSpecial(tile)
+          return <button key={`${index}-${tile}`} data-testid="match3-cell"
+            className={`match3-cell ${!tile ? 'clearing' : ''} ${selected === index ? 'selected' : ''} ${neighborIndices.includes(index) ? 'neighbor' : ''} ${hinted.includes(index) ? 'hinted' : ''} ${special ? `special-${special}` : ''}`}
+            aria-label={`${card?.name ?? '空位'}${special ? `，${specialNames[special]}` : ''}`}
+            aria-pressed={selected === index}
+            disabled={busy || ended || complete}
+            onClick={() => {
+              if (swipeHandledRef.current) return
+              chooseTile(index)
+            }}
+            onPointerDown={event => onPointerDown(index, event)}
+            onPointerUp={event => onPointerUp(index, event)}
+            onPointerCancel={() => { gestureRef.current = null }}>
             {card && art[card.id] && <img src={art[card.id]} alt="" draggable="false" />}
+            {special && <span className="match3-special-mark" aria-hidden="true">
+              {special === 'row' ? '↔' : special === 'column' ? '↕' : special === 'bomb' ? '✦' : '●'}
+            </span>}
           </button>
         })}
       </div>
       <div className="match3-footer">
-        <p role="status">{notice || '先选一张，再点相邻卡片；横向或纵向凑成三个就会消除。'}</p>
+        <p role="status">{notice || '滑动相邻卡片；横向或纵向凑成三个，就会消除并自动下落。'}</p>
         <div className="match3-actions">
           <button className="match3-tool" onClick={showHint} disabled={busy || ended || complete}>
             <Lightbulb /><span>提示</span>
