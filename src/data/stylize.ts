@@ -1,128 +1,90 @@
 import type { CardStyle } from '../domain/models'
+import { stylizePixels } from './sticker'
 
 export const autoCardStyle: CardStyle = 'sticker'
 export const autoCardStyleName = '泡泡手绘'
+const workSize = 448
+const cardSize = 512
 
-export const stylizeEndpoint = import.meta.env.VITE_CARD_STYLIZE_ENDPOINT?.trim() ?? ''
-export const stylizeMode = stylizeEndpoint ? 'ai' : 'demo'
-
-export async function stylizePhoto(file: File) {
-  if (stylizeEndpoint) {
-    const form = new FormData()
-    form.append('image', file, file.name)
-    form.append('style', 'bubble-animation')
-    const response = await fetch(stylizeEndpoint, { method: 'POST', body: form })
-    if (!response.ok) {
-      const detail = await response.json().catch(() => null) as { error?: string } | null
-      throw new Error(detail?.error ?? `生成失败（${response.status}）`)
-    }
-    const image = await response.blob()
-    if (!image.type.startsWith('image/')) throw new Error('生成服务没有返回图片')
-    return image
-  }
-
-  return stylizeLocally(file)
+function surface(width: number, height: number, readPixels = false) {
+  const canvas = document.createElement('canvas')
+  canvas.width = width
+  canvas.height = height
+  const context = canvas.getContext('2d', { willReadFrequently: readPixels })
+  if (!context) throw new Error('浏览器无法处理这张图片。')
+  return context
 }
 
-async function stylizeLocally(file: Blob) {
-  const bitmap = await createImageBitmap(file)
-  const size = 720
-  const workSize = 300
-  const workCanvas = document.createElement('canvas')
-  workCanvas.width = workSize
-  workCanvas.height = workSize
-  const workContext = workCanvas.getContext('2d', { willReadFrequently: true })
-  if (!workContext) {
-    bitmap.close()
-    throw new Error('浏览器无法处理这张图片')
-  }
-
-  const scale = workSize / Math.min(bitmap.width, bitmap.height)
-  const cropWidth = workSize / scale
-  const cropHeight = workSize / scale
-  const sourceX = (bitmap.width - cropWidth) / 2
-  const sourceY = (bitmap.height - cropHeight) / 2
-  workContext.fillStyle = '#fff2f5'
-  workContext.fillRect(0, 0, workSize, workSize)
-  workContext.imageSmoothingEnabled = true
-  workContext.filter = 'saturate(1.12) contrast(.96) brightness(1.04)'
-  workContext.drawImage(bitmap, sourceX, sourceY, cropWidth, cropHeight, 0, 0, workSize, workSize)
-  workContext.filter = 'none'
-  bitmap.close()
-
-  const frame = workContext.getImageData(0, 0, workSize, workSize)
-  const { data } = frame
-  const luminance = new Uint8Array(workSize * workSize)
-  const original = new Uint8ClampedArray(data)
-  for (let index = 0; index < data.length; index += 4) {
-    const pixel = index / 4
-    const red = original[index]!
-    const green = original[index + 1]!
-    const blue = original[index + 2]!
-    const gray = red * 0.299 + green * 0.587 + blue * 0.114
-    luminance[pixel] = gray
-    const soften = (channel: number, tint: number) => {
-      const quantized = Math.round(channel / 24) * 24
-      const warmed = quantized + tint
-      return Math.max(0, Math.min(255, Math.round(channel * .64 + warmed * .36)))
+async function readPhoto(file: File) {
+  const image = new Image()
+  const url = URL.createObjectURL(file)
+  try {
+    image.src = url
+    try {
+      await image.decode()
+    } catch {
+      throw new Error('图片无法读取，请换用 JPG、PNG 或 WebP。')
     }
-    const grain = ((pixel * 17 + Math.floor(pixel / workSize) * 31) % 9) - 4
-    data[index] = soften(red, grain + 3)
-    data[index + 1] = soften(green, grain + 1)
-    data[index + 2] = soften(blue, grain + 5)
+    const scale = workSize / Math.max(image.naturalWidth, image.naturalHeight)
+    const width = Math.max(1, Math.round(image.naturalWidth * scale))
+    const height = Math.max(1, Math.round(image.naturalHeight * scale))
+    const context = surface(width, height, true)
+    context.imageSmoothingQuality = 'high'
+    context.drawImage(image, 0, 0, width, height)
+    return context
+  } finally {
+    image.removeAttribute('src')
+    URL.revokeObjectURL(url)
   }
+}
 
-  for (let y = 1; y < workSize - 1; y++) {
-    for (let x = 1; x < workSize - 1; x++) {
-      const pixel = y * workSize + x
-      const horizontal = Math.abs(luminance[pixel - 1]! - luminance[pixel + 1]!)
-      const vertical = Math.abs(luminance[pixel - workSize]! - luminance[pixel + workSize]!)
-      const diagonal = Math.abs(luminance[pixel - workSize - 1]! - luminance[pixel + workSize + 1]!)
-      const edge = horizontal + vertical + diagonal * .45
-      if (edge > 74) {
-        const index = pixel * 4
-        const strength = Math.min(.48, .18 + (edge - 74) / 320)
-        data[index] = Math.round(data[index]! * (1 - strength))
-        data[index + 1] = Math.round(data[index + 1]! * (1 - strength * 1.1))
-        data[index + 2] = Math.round(data[index + 2]! * (1 - strength * .72))
-      }
-    }
+// Expand the alpha silhouette with round offsets. This works without Canvas filters
+// and keeps the game tile's own background and editable frame outside the artwork.
+function outline(layer: CanvasRenderingContext2D, art: HTMLCanvasElement, radius: number, color: string) {
+  layer.clearRect(0, 0, cardSize, cardSize)
+  layer.drawImage(art, 0, 0)
+  for (let i = 0; i < 24; i++) {
+    const angle = i * Math.PI / 12
+    layer.drawImage(art, radius * Math.cos(angle), radius * Math.sin(angle))
   }
-  workContext.putImageData(frame, 0, 0)
+  layer.globalCompositeOperation = 'source-in'
+  layer.fillStyle = color
+  layer.fillRect(0, 0, cardSize, cardSize)
+  layer.globalCompositeOperation = 'source-over'
+}
 
-  const canvas = document.createElement('canvas')
-  canvas.width = size
-  canvas.height = size
-  const context = canvas.getContext('2d')
-  if (!context) throw new Error('浏览器无法导出卡片')
-  context.fillStyle = '#fff2f5'
-  context.fillRect(0, 0, size, size)
-  context.imageSmoothingEnabled = false
-  context.drawImage(workCanvas, 0, 0, size, size)
+export async function stylizePhoto(file: File): Promise<Blob> {
+  const work = await readPhoto(file)
+  const art = surface(cardSize, cardSize)
+  const layer = surface(cardSize, cardSize)
+  const card = surface(cardSize, cardSize)
+  try {
+    const frame = work.getImageData(0, 0, work.canvas.width, work.canvas.height)
+    const bounds = stylizePixels(frame)
+    work.putImageData(frame, 0, 0)
+    const scale = cardSize * .84 / Math.max(bounds.width, bounds.height)
+    const width = bounds.width * scale
+    const height = bounds.height * scale
+    art.drawImage(work.canvas, bounds.x, bounds.y, bounds.width, bounds.height,
+      (cardSize - width) / 2, (cardSize - height) / 2 - 3, width, height)
 
-  // A restrained layer of uneven ink marks makes the local fallback feel hand-drawn
-  // while the posterized image underneath keeps the original colors recognizable.
-  context.save()
-  context.globalCompositeOperation = 'multiply'
-  for (let index = 0; index < 110; index++) {
-    const seed = index * 47 + 13
-    const x = ((seed * 73) % size) - 20
-    const y = ((seed * 41) % size) - 20
-    const length = 6 + (seed % 18)
-    context.strokeStyle = index % 3 === 0 ? '#6a4d61' : '#fff'
-    context.globalAlpha = index % 3 === 0 ? .045 : .075
-    context.lineWidth = index % 4 === 0 ? 2 : 1
-    context.beginPath()
-    context.moveTo(x, y)
-    context.lineTo(x + length, y + ((seed % 5) - 2))
-    context.stroke()
+    outline(layer, art.canvas, 17, '#fffcf8')
+    card.save()
+    card.shadowColor = 'rgba(95, 43, 66, .32)'
+    card.shadowBlur = 11
+    card.shadowOffsetY = 8
+    card.drawImage(layer.canvas, 0, 0)
+    card.restore()
+    outline(layer, art.canvas, 6, '#704959')
+    card.drawImage(layer.canvas, 0, 0)
+    card.drawImage(art.canvas, 0, 0)
+    return await new Promise<Blob>((resolve, reject) => {
+      card.canvas.toBlob(blob => {
+        if (blob) resolve(blob)
+        else reject(new Error('卡片导出失败，请重试。'))
+      }, 'image/webp', .94)
+    })
+  } finally {
+    for (const context of [work, art, layer, card]) context.canvas.width = 0
   }
-  context.restore()
-
-  return new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob(blob => {
-      if (blob) resolve(blob)
-      else reject(new Error('卡通图片导出失败，请重试'))
-    }, 'image/webp', 0.9)
-  })
 }

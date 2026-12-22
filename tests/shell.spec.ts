@@ -86,39 +86,96 @@ test('deep links have explicit placeholders or a recoverable 404', async ({ page
   }
 })
 
-test('creates a photo deck and plays a real match-three move', async ({ page }, info) => {
+test('creates a photo deck offline and plays a real match-three move', async ({ page }, info) => {
   await page.goto('/create')
+  await page.waitForLoadState('networkidle')
+  const network: string[] = []
+  page.on('request', request => {
+    if (/^https?:/.test(request.url())) network.push(`${request.method()} ${request.url()}`)
+  })
+  await page.context().setOffline(true)
   const images = await page.evaluate(() => {
     return ['#e87992', '#7db58b', '#9377c5', '#e4a94d', '#65a8c6', '#d17eb3'].map(color => {
       const canvas = document.createElement('canvas')
-      canvas.width = 48
-      canvas.height = 48
+      canvas.width = 600
+      canvas.height = 360
       const context = canvas.getContext('2d')!
-      context.fillStyle = color
-      context.fillRect(0, 0, 48, 48)
       context.fillStyle = '#fff'
+      context.fillRect(0, 0, 600, 360)
+      context.fillStyle = color
       context.beginPath()
-      context.arc(24, 24, 12, 0, Math.PI * 2)
+      context.arc(120, 145, 96, 0, Math.PI * 2)
       context.fill()
-      return canvas.toDataURL('image/png').split(',')[1]!
+      return canvas.toDataURL('image/jpeg').split(',')[1]!
     })
   })
   await page.locator('input[type="file"]').first().setInputFiles(images.map((data, index) => ({
-    name: `bubble-${index + 1}.png`,
-    mimeType: 'image/png',
+    name: `bubble-${index + 1}.jpg`,
+    mimeType: 'image/jpeg',
     buffer: Buffer.from(data, 'base64'),
   })))
   await expect(page.getByText('6 / 12 张')).toBeVisible()
   await expect(page.getByRole('heading', { name: '自动生成 泡泡手绘 卡片' })).toBeVisible()
   await expect(page.locator('.style-options')).toHaveCount(0)
   await expect(page.locator('.photo-preview.done')).toHaveCount(6, { timeout: 30000 })
+  await expect(page.locator('.photo-preview img')).toHaveCount(6)
+  const pixels = await page.locator('.photo-preview img').evaluateAll(async images => {
+    const canvas = document.createElement('canvas')
+    canvas.width = canvas.height = 512
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })!
+    return Promise.all(images.map(async el => {
+      const img = el as HTMLImageElement
+      await img.decode()
+      ctx.clearRect(0, 0, 512, 512)
+      ctx.drawImage(img, 0, 0)
+      const pixel = (x: number, y: number) => [...ctx.getImageData(x, y, 1, 1).data]
+      return {
+        center: pixel(256, 256), corner: pixel(80, 80), rim: pixel(30, 256),
+        size: [img.naturalWidth, img.naturalHeight],
+      }
+    }))
+  })
+  expect(new Set(pixels.map(p => p.center.join(','))).size).toBe(6)
+  for (const pixel of pixels) {
+    expect(pixel.size).toEqual([512, 512])
+    expect(pixel.center[3]).toBe(255)
+    expect(pixel.corner[3]).toBe(0)
+    expect(pixel.rim[0]).toBeGreaterThan(230)
+    expect(pixel.rim[3]).toBeGreaterThanOrEqual(245)
+  }
+  await checkLayout(page, { allowVerticalOverflow: true })
+  await page.screenshot({ path: info.outputPath('stickers.png'), fullPage: true })
   await page.getByRole('button', { name: '保存卡组' }).click()
   await expect(page).toHaveURL(/\/decks\/[a-f0-9-]+$/)
+  const stored = await page.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>(resolve => {
+      const open = indexedDB.open('momo-play')
+      open.onsuccess = () => resolve(open.result)
+    })
+    const blobs = await new Promise<Blob[]>(resolve => {
+      const get = db.transaction('images').objectStore('images').getAll()
+      get.onsuccess = () => resolve(get.result)
+    })
+    db.close()
+    return blobs.map(blob => ({ size: blob.size, type: blob.type }))
+  })
+  expect(stored).toHaveLength(12)
+  expect(stored.filter(image => image.type === 'image/jpeg').map(image => image.size))
+    .toEqual(images.map(data => Buffer.from(data, 'base64').length))
+  expect(stored.filter(image => /image\/(webp|png)/.test(image.type) && image.size > 0)).toHaveLength(6)
+  expect(network).toEqual([])
+  await page.context().setOffline(false)
+  await page.reload()
+  await expect(page.locator('.detail-card img')).toHaveCount(6)
   await page.getByRole('link', { name: /开始游戏/ }).click()
   const match3 = page.getByRole('article').filter({ has: page.getByRole('heading', { name: '消消乐' }) })
   await match3.getByRole('link', { name: '进入关卡' }).click()
   await page.locator('.level-node').first().click()
   await expect(page.locator('[data-testid="match3-cell"]')).toHaveCount(64)
+  await expect(page.locator('.match3-cell img')).toHaveCount(64)
+  await expect.poll(() => page.locator('.match3-cell img').evaluateAll(
+    images => images.every(img => (img as HTMLImageElement).naturalWidth === 512),
+  )).toBe(true)
   await expect(page.getByRole('heading', { name: '轻松三消' })).toBeVisible()
   await expect(page.getByRole('status')).toContainText('滑动一张卡片')
   const playArea = await page.evaluate(() => {
@@ -178,4 +235,86 @@ test('creates a photo deck and plays a real match-three move', async ({ page }, 
     viewport: window.innerWidth,
   }))
   expect(boardSize.right).toBeLessThanOrEqual(boardSize.viewport)
+})
+
+test('drops a high-resolution portrait PNG offline and fits the whole subject', async ({ page }) => {
+  await page.goto('/create')
+  await page.waitForLoadState('networkidle')
+  await page.context().setOffline(true)
+  await page.locator('.upload-zone').evaluate(async zone => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 2400
+    canvas.height = 3600
+    const ctx = canvas.getContext('2d')!
+    const light = ctx.createLinearGradient(0, 0, 0, canvas.height)
+    light.addColorStop(0, '#999999')
+    light.addColorStop(1, '#f5f5f5')
+    ctx.fillStyle = light
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
+    ctx.fillStyle = '#df4761'
+    ctx.fillRect(240, 200, 800, 1600)
+    ctx.fillStyle = '#225bc6'
+    ctx.fillRect(240, 1800, 800, 1600)
+    const blob = await new Promise<Blob>(resolve => canvas.toBlob(value => resolve(value!)))
+    const dataTransfer = new DataTransfer()
+    dataTransfer.items.add(new File([blob], 'portrait.png', { type: 'image/png' }))
+    zone.dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer }))
+  })
+  const preview = page.locator('.photo-preview.done img')
+  await expect(preview).toHaveCount(1)
+  const result = await preview.evaluate(async (img: HTMLImageElement) => {
+    await img.decode()
+    const canvas = document.createElement('canvas')
+    canvas.width = canvas.height = 512
+    const ctx = canvas.getContext('2d')!
+    ctx.drawImage(img, 0, 0)
+    return {
+      top: [...ctx.getImageData(256, 64, 1, 1).data],
+      bottom: [...ctx.getImageData(256, 448, 1, 1).data],
+      shadow: ctx.getImageData(180, 256, 1, 1).data[3],
+      background: ctx.getImageData(144, 256, 1, 1).data[3],
+    }
+  })
+  expect(result.top[0]).toBeGreaterThan(190)
+  expect(result.bottom[2]).toBeGreaterThan(170)
+  expect(result.shadow).toBeGreaterThan(0)
+  expect(result.shadow).toBeLessThan(100)
+  expect(result.background).toBe(0)
+  await expect(page.getByRole('button', { name: '保存卡组' })).toHaveCount(0)
+})
+
+test('camera, retry, 12-card limit and a link-game pair with saved stickers', async ({ page }, info) => {
+  await page.goto('/create')
+  const picker = page.locator('input[type=file]').first()
+  await page.locator('input[capture=environment]').setInputFiles('public/heart.webp')
+  await expect(page.locator('.photo-preview.done')).toHaveCount(1)
+  await expect(page.getByRole('button', { name: '保存卡组' })).toHaveCount(0)
+  await picker.setInputFiles({ name: 'broken.png', mimeType: 'image/png', buffer: Buffer.from('bad') })
+  await page.getByRole('button', { name: '重试这张' }).click()
+  await expect(page.locator('.photo-error')).toContainText('图片无法读取')
+  await page.getByRole('button', { name: '移除broken.png' }).click()
+  const assets = ['star', 'momo', 'pad', 'sky', 'cards', 'heart'].map(name => `public/${name}.webp`)
+  await picker.setInputFiles([...assets, ...assets])
+  await expect(page.locator('.photo-preview.done')).toHaveCount(12, { timeout: 30000 })
+  await expect(page.getByRole('status')).toContainText('超出的图片没有添加')
+  await page.screenshot({ path: info.outputPath('collection.png'), fullPage: true })
+  await page.getByRole('button', { name: '保存卡组' }).click()
+  await expect(page.locator('.detail-card img')).toHaveCount(12)
+  await page.getByRole('link', { name: /开始游戏/ }).click()
+  const link = page.getByRole('article').filter({ has: page.getByRole('heading', { name: '连连看' }) })
+  await link.getByRole('link', { name: '进入关卡' }).click()
+  await page.locator('.level-node').first().click()
+  await expect(page.locator('.play-cell img')).toHaveCount(48)
+  await expect.poll(() => page.locator('.play-cell img').evaluateAll(
+    images => images.every(img => (img as HTMLImageElement).naturalWidth === 512),
+  )).toBe(true)
+  await page.getByRole('button', { name: /洗牌/ }).click()
+  await page.screenshot({ path: info.outputPath('link.png') })
+  await page.getByRole('button', { name: /提示/ }).click()
+  await expect(page.locator('.play-cell.hinted')).toHaveCount(2)
+  const pair = await page.locator('.play-cell').evaluateAll(cells =>
+    cells.flatMap((cell, index) => cell.classList.contains('hinted') ? [index] : []))
+  for (const i of pair) await page.locator('.play-cell').nth(i).click()
+  await expect(page.locator('.play-cell.has-card')).toHaveCount(46)
+  await expect(page.locator('.play-status')).toContainText('100')
 })
