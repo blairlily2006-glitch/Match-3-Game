@@ -7,7 +7,8 @@ import { styleName } from '../domain/models'
 export function downloadArtwork(artwork: Blob, name: string, style: Material['style']) {
   const link = document.createElement('a')
   link.href = URL.createObjectURL(artwork)
-  const extension = artwork.type === 'image/jpeg' ? 'jpg' : artwork.type === 'image/webp' ? 'webp' : 'png'
+  const extension = artwork.type === 'image/jpeg' ? 'jpg' :
+    artwork.type.match(/^image\/(png|webp|heic|heif)$/)?.[1] ?? name.match(/\.(jpe?g|webp|heic|heif)$/i)?.[1] ?? 'png'
   link.download = `${name.replace(/\.[^.]+$/, '')}-${styleName(style)}.${extension}`
   link.click()
   window.setTimeout(() => URL.revokeObjectURL(link.href), 30000)

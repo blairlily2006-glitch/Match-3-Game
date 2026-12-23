@@ -12,22 +12,15 @@ const redraw: Plugin = {
     if (!bundle) return
     const files = Object.keys(bundle)
     const worker = files.find(path => /^assets\/redraw\.worker-.*\.js$/.test(path))
-    const urls = ['runtime', 'u2netp', 'facepaint'].map(name =>
-      files.find(path => path.startsWith(`assets/${name}-`) && path.endsWith('.bin')))
-    if (!worker || urls.some(url => !url)) throw new Error('Missing AI assets')
-    // Start the downloads alongside the app bundle on direct creation links.
+    if (!worker) throw new Error('Missing AI worker')
+    // BrowserRedraw owns model fetches: WebKit may download link preloads twice.
     return [{
       tag: 'script', injectTo: 'head-prepend',
-      children: `if (location.hash === '#/create' && navigator.onLine && window.Worker && window.OffscreenCanvas && window.DecompressionStream) {
+      children: `if (location.hash === '#/create' && navigator.onLine && window.Worker && window.WebAssembly) {
         try {
           const worker = window.redrawPreload = new Worker(${JSON.stringify(worker)}, {type:'module'})
           worker.onerror = () => { worker.terminate(); delete window.redrawPreload }
         } catch {}
-        for (const href of ${JSON.stringify(urls)}) {
-          const link = document.createElement('link')
-          Object.assign(link, {rel:'preload', as:'fetch', crossOrigin:'anonymous', href})
-          document.head.append(link)
-        }
       }`,
     }]
   },

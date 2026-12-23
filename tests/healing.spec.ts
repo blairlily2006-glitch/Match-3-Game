@@ -3,7 +3,7 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import sharp from 'sharp'
 
-test('browser AI runs both models without a code, a PC or photo uploads', async ({ page }, info) => {
+test('browser AI runs all models without a code, a PC or photo uploads', async ({ page }, info) => {
   test.setTimeout(120000)
   const requests: string[] = []
   const unexpected: string[] = []
@@ -19,8 +19,9 @@ test('browser AI runs both models without a code, a PC or photo uploads', async 
   const jpeg = await sharp('public/heart.webp').resize(640, 480, { fit: 'contain', background: 'white' })
     .flatten({ background: 'white' }).jpeg().toBuffer()
   await page.locator('input[capture]').setInputFiles({ name: 'heart.jpg', mimeType: 'image/jpeg', buffer: jpeg })
-  await expect.poll(() => requests.filter(path => path.endsWith('.bin')).length).toBe(3)
+  await expect.poll(() => requests.filter(path => path.endsWith('.bin')).length).toBe(4)
   expect(requests).toContain('/models/packed/runtime.bin')
+  expect(requests).toContain('/models/packed/yunet.bin')
   expect(requests).toContain('/models/packed/facepaint.bin')
   await page.getByText('开始重绘').click()
   await page.getByText('取消任务').click()
@@ -65,6 +66,27 @@ test('browser AI runs both models without a code, a PC or photo uploads', async 
   expect(unexpected).toEqual([])
 })
 
+test('camera JPEG works without SIMD or OffscreenCanvas after a failed download', async ({ page }, info) => {
+  test.skip(info.project.name !== 'phone')
+  test.setTimeout(90000)
+  await page.addInitScript(() => {
+    for (const key of ['OffscreenCanvas', 'createImageBitmap', 'DecompressionStream']) Reflect.deleteProperty(window, key)
+    Reflect.deleteProperty(AbortSignal.prototype, 'throwIfAborted')
+    WebAssembly.validate = () => false
+  })
+  let attempts = 0
+  await page.route('**/__local/healing', route => route.fulfill({ json: { supported: false } }))
+  await page.route('**/scalar.bin', route => ++attempts === 1 ? route.abort() : route.continue())
+  await page.goto('/create')
+  await expect(page.getByText(/设备端 AI/)).toBeVisible()
+  const buffer = await sharp('public/heart.webp').resize(4032, 3024, { fit: 'contain', background: 'white' })
+    .flatten({ background: 'white' }).jpeg().toBuffer()
+  await page.locator('input[capture]').setInputFiles({ name: 'camera.JPG', mimeType: '', buffer })
+  await page.getByText('开始重绘').click()
+  await expect(page.locator('.photo-preview.done img')).toHaveJSProperty('naturalWidth', 512, { timeout: 60000 })
+  expect(attempts).toBe(2)
+})
+
 test('transparent PNG retains its cutout even if segmentation is unavailable', async ({ page }, info) => {
   test.skip(info.project.name !== 'desktop')
   test.setTimeout(60000)
@@ -77,7 +99,7 @@ test('transparent PNG retains its cutout even if segmentation is unavailable', a
   await page.locator('input[type=file]').first().setInputFiles({ name: 'heart.png', mimeType: 'image/png', buffer })
   await page.getByText('开始重绘').click()
   await expect(page.locator('.photo-preview.done')).toBeVisible({ timeout: 45000 })
-  expect(masks).toHaveLength(1)
+  await expect.poll(() => masks.length).toBe(2)
 })
 
 test('failed model load preserves drafts and permits importing originals', async ({ page }) => {

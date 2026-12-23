@@ -1,4 +1,4 @@
-// Only the operations used by the bundled U2-NetP and FacePortrait exports.
+// Only the operations used by the bundled exports.
 export type Step = { inputs: string[]; output: string } & (
   | { op: 'Conv'; shape: [number, number, number, number]; depthwise: boolean; bias: boolean;
       stride: number; dilation: number; relu: boolean }
@@ -8,4 +8,4 @@ export type Step = { inputs: string[]; output: string } & (
   | { op: 'MaxPool' | 'Concat' | 'Add' | 'Tanh' | 'Sigmoid' }
 )
 
-export type RedrawGraph = { input: string; segment: boolean; steps: Step[] }
+export type RedrawGraph = { input: string; segment: boolean; steps: Step[]; heads?: string[] }

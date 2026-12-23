@@ -22,7 +22,7 @@ type Layer = (x: tf.Tensor4D, ...rest: tf.Tensor4D[]) => tf.Tensor4D
 export function compileModel(buffer: ArrayBuffer) {
   const bytes = new Uint8Array(buffer)
   const end = bytes.indexOf(10)
-  const { segment, steps, input }: RedrawGraph = JSON.parse(new TextDecoder().decode(bytes.subarray(0, end)))
+  const { segment, steps, input, heads }: RedrawGraph = JSON.parse(new TextDecoder().decode(bytes.subarray(0, end)))
   let offset = end + 1
   function floats(length: number) {
     const start = offset
@@ -49,9 +49,14 @@ export function compileModel(buffer: ArrayBuffer) {
         }
         const filter = tf.tensor4d(values, step.depthwise ? [h, w, outputs, 1] : [h, w, inputs, outputs])
         const bias = step.bias ? tf.tensor1d(floats(outputs)) : undefined
-        if (step.depthwise) return x => tf.add(tf.depthwiseConv2d(x, filter, step.stride, 'valid'), bias!)
+        if (step.depthwise) return x => {
+          const conv = tf.depthwiseConv2d(x, filter, step.stride, heads ? 'same' : 'valid')
+          const y = bias ? tf.add(conv, bias) as tf.Tensor4D : conv
+          return step.relu ? tf.relu(y) : y
+        }
         return x => tf.fused.conv2d({
-          x, filter, bias, strides: step.stride, pad: segment ? 'same' : 'valid',
+          x: heads && step.stride === 2 ? tf.pad(x, [[0, 0], [1, 1], [1, 1], [0, 0]]) : x,
+          filter, bias, strides: step.stride, pad: segment || (heads && step.stride === 1) ? 'same' : 'valid',
           dilations: step.dilation, activation: step.relu ? 'relu' : 'linear',
         })
       }
@@ -66,7 +71,8 @@ export function compileModel(buffer: ArrayBuffer) {
         }
       }
       case 'Pad': return x => tf.mirrorPad(x, [[0, 0], [step.before, step.after], [step.before, step.after], [0, 0]], 'reflect')
-      case 'Resize': return x => tf.image.resizeBilinear(x, [step.size, step.size], !segment, segment)
+      case 'Resize': return x => heads ? tf.image.resizeNearestNeighbor(x, [step.size, step.size])
+        : tf.image.resizeBilinear(x, [step.size, step.size], !segment, segment)
       case 'MaxPool': return x => tf.maxPool(x, 2, 2, 'same')
       case 'Concat': return (...xs) => tf.concat(xs, 3)
       case 'Add': return (x, y) => tf.add(x, y)
@@ -91,6 +97,6 @@ export function compileModel(buffer: ArrayBuffer) {
         tensors.delete(key)
       }
     })
-    return tensors.get(steps.at(-1)!.output)!.dataSync() as Float32Array
+    return (heads ?? [steps.at(-1)!.output]).map(key => tensors.get(key)!.dataSync() as Float32Array)
   })
 }

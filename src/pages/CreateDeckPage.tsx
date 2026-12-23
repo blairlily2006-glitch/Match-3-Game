@@ -6,10 +6,17 @@ import { photoLimits, styleName } from '../domain/models'
 import { saveDeck, saveMaterial, type Material } from '../data/database'
 import { controls, defaults, healing, maxPhotoBytes, type Finish, type Subject } from '../data/healingAnime'
 import { redrawPhoto, supportsHealing } from '../data/localDiffusion'
-import { BrowserRedraw, BrowserUnavailable } from '../data/browserRedraw'
+import { BrowserRedraw, BrowserUnavailable, readPhoto } from '../data/browserRedraw'
 import { connect, connection, RemoteUnavailable } from '../data/remote'
 import { Artwork, downloadArtwork, MaterialLibrary } from '../components/MaterialLibrary'
 import { CameraCapture } from '../components/CameraCapture'
+
+function isPhoto(file: File, nativeFormats: boolean) {
+  if (!file.size || file.size > maxPhotoBytes) return false
+  if (['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) return true
+  if (nativeFormats && ['image/heic', 'image/heif'].includes(file.type)) return true
+  return !file.type && (/\.(png|jpe?g|webp)$/i.test(file.name) || nativeFormats && /\.hei[cf]$/i.test(file.name))
+}
 
 interface PhotoDraft {
   id: string
@@ -106,7 +113,7 @@ export function CreateDeckPage() {
         const artwork = browser
           ? await engine.run(photo.id, photo.file, options, report, signal)
           : await redrawPhoto(photo.file, photo.subject, options, report, signal, paired)
-        signal.throwIfAborted()
+        if (signal.aborted) throw signal.reason
         patchPhoto(photo.id, { state: 'done', artwork, style: healing.skillId, materialId: undefined })
       } catch (error) {
         patchPhoto(photo.id, {
@@ -129,18 +136,18 @@ export function CreateDeckPage() {
     for (const file of files) {
       if (accepted.length + photos.length - replace.length >= photoLimits.max) break
       try {
-        if (file.size > maxPhotoBytes || !['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) throw new Error()
+        if (!isPhoto(file, browser)) throw new Error()
         if (pngOnly || file.type === 'image/png') {
           const header = new DataView(await file.slice(0, 24).arrayBuffer())
           if (header.getUint32(0) !== 0x89504e47 || header.getUint32(4) !== 0x0d0a1a0a ||
             header.getUint32(16) * header.getUint32(20) > 64000000) throw new Error()
         }
-        const bitmap = await createImageBitmap(file)
-        bitmap.close()
+        await readPhoto(file)
         accepted.push({ id: crypto.randomUUID(), file, artwork: file, style: 'imported', state: 'done', subject: '自动识别' })
       } catch { invalid++ }
     }
-    setPhotos(current => [...current.filter(photo => !replace.includes(photo)), ...accepted])
+    setPhotos(current => [...current.filter(photo => !replace.includes(photo) ||
+      !accepted.some(item => item.file === photo.file)), ...accepted])
     setNotice([invalid ? `${invalid} 张无法读取，请选择不超过 25 MB 的${pngOnly ? ' PNG' : '照片'}。` : '',
       files.length > accepted.length + invalid ? `每套卡组最多 ${photoLimits.max} 张，超出的图片没有添加。` : ''].join(' ').trim())
     setSaving(undefined)
@@ -158,8 +165,7 @@ export function CreateDeckPage() {
       return
     }
     if (browser && auto && !navigator.onLine) return void importPhotos(Array.from(files), false)
-    const valid = Array.from(files).filter(file => file.size > 0 && file.size <= maxPhotoBytes &&
-      ['image/png', 'image/jpeg', 'image/webp'].includes(file.type))
+    const valid = Array.from(files).filter(file => isPhoto(file, browser))
     const remaining = photoLimits.max - photos.length
     const accepted: PhotoDraft[] = valid.slice(0, remaining).map(file => ({
       id: crypto.randomUUID(), file, state: 'ready', subject: '自动识别', style: healing.skillId,

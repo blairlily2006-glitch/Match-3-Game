@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { gzipSync } from 'node:zlib'
-import { maskSize, paintSize } from '../src/data/redrawSizes.ts'
+import { faceSize, maskSize, paintSize } from '../src/data/redrawSizes.ts'
 import type { RedrawGraph, Step } from '../src/data/redrawGraph.ts'
 
 const require = createRequire(import.meta.url)
@@ -29,15 +29,17 @@ function packKernel(data: Buffer, channels: number, segment: boolean) {
   return [Buffer.from(scales.buffer), high, low]
 }
 
-// Compile these two fixed ONNX exports at build time. Shape-only subgraphs
+// Compile the fixed ONNX exports at build time. Shape-only subgraphs
 // become constants and the browser never needs a protobuf or ONNX interpreter.
-function compactModel(bytes: Buffer, segment: boolean) {
+function compactModel(bytes: Buffer, name: string) {
+  const segment = name === 'u2netp', detect = name === 'yunet'
   const graph = onnx.ModelProto.decode(bytes).graph!
   const nodes = graph.node!
   const tensors = new Map(graph.initializer!.map(t => [t.name!, t]))
   const raw = (key: string) => Buffer.from(tensors.get(key)!.rawData!)
   const input = graph.input![0]!.name!
-  const sizes = new Map([[input, segment ? maskSize : paintSize]])
+  const sizes = new Map([[input, detect ? faceSize : segment ? maskSize : paintSize]])
+  const heads: string[] | undefined = detect ? [] : undefined
   const steps: Step[] = []
   const weights: Buffer[] = []
   for (let i = 0; i < nodes.length; i++) {
@@ -60,7 +62,13 @@ function compactModel(bytes: Buffer, segment: boolean) {
       if (relu) output = nodes[++i]!.output![0]!
       steps.push({ op, inputs: [x], output, shape, stride, dilation, depthwise, relu, bias: !!inputs[2] })
       size /= stride
-    } else if (op === 'Reshape' && !segment) {
+    } else if (detect && op === 'Transpose') {
+      // YuNet's final transpose/reshape only flattens HWC. Apply the two
+      // confidence sigmoids during decoding, keeping the native NHWC heads.
+      heads!.push(x)
+      continue
+    } else if (detect && (op === 'Reshape' || op === 'Sigmoid')) continue
+    else if (op === 'Reshape' && !segment) {
       // FacePortrait flattens the whole image to [1,1,-1] for normalization.
       // Fuse the restore-shape, channel scale, offset and optional activation.
       const start = i
@@ -92,8 +100,8 @@ function compactModel(bytes: Buffer, segment: boolean) {
     sizes.set(output, size)
     if (output === graph.output![0]!.name) break
   }
-  if (steps.at(-1)?.output !== graph.output![0]!.name) throw new Error('Missing model output')
-  const header = Buffer.from(JSON.stringify({ input, segment, steps } satisfies RedrawGraph) + '\n')
+  if (heads ? heads.length !== 12 : steps.at(-1)?.output !== graph.output![0]!.name) throw new Error('Missing model output')
+  const header = Buffer.from(JSON.stringify({ input, segment, steps, heads } satisfies RedrawGraph) + '\n')
   return Buffer.concat([header, ...weights])
 }
 
@@ -104,9 +112,11 @@ export function packModels() {
     const modified = Math.max(...[source, 'server/packModels.ts', 'src/data/redrawSizes.ts'].map(p => statSync(p).mtimeMs))
     if ((statSync(target, { throwIfNoEntry: false })?.mtimeMs ?? 0) > modified) return
     const bytes = readFileSync(source)
-    writeFileSync(target, gzipSync(name === 'runtime' ? bytes : compactModel(bytes, name === 'u2netp'), { level: 9 }))
+    writeFileSync(target, gzipSync(source.endsWith('.wasm') ? bytes : compactModel(bytes, name), { level: 9 }))
   }
   pack('u2netp', 'models/u2netp.onnx')
   pack('facepaint', 'models/facepaint.onnx')
+  pack('yunet', 'models/yunet.onnx')
   pack('runtime', require.resolve('@tensorflow/tfjs-backend-wasm/dist/tfjs-backend-wasm-simd.wasm'))
+  pack('scalar', require.resolve('@tensorflow/tfjs-backend-wasm/dist/tfjs-backend-wasm.wasm'))
 }
