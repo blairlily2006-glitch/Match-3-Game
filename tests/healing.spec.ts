@@ -3,17 +3,81 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import sharp from 'sharp'
 
-test('unavailable local engine does not send photos or fake a result', async ({ page }) => {
-  const posts: string[] = []
-  page.on('request', req => { if (req.method() === 'POST') posts.push(req.url()) })
+test('browser AI runs both models without a code, a PC or photo uploads', async ({ page }, info) => {
+  test.setTimeout(120000)
+  const requests: string[] = []
+  const unexpected: string[] = []
+  page.on('request', req => {
+    if (!/^https?:/.test(req.url())) return
+    requests.push(new URL(req.url()).pathname)
+    if (req.method() !== 'GET' || new URL(req.url()).origin !== info.project.use.baseURL) unexpected.push(req.url())
+  })
   await page.route('**/__local/healing', route => route.fulfill({ json: { supported: false } }))
   await page.goto('/create')
-  await expect(page.getByText(/未连接本机引擎/)).toBeVisible()
-  await page.locator('input[capture]').setInputFiles('public/heart.webp')
-  await expect(page.getByRole('button', { name: /开始重绘|手残涂鸦|异星梦境/ })).toHaveCount(0)
-  await expect(page.locator('.photo-preview.done .style-imported img')).toHaveCount(1)
-  await expect(page.getByRole('link', { name: '打开本机版' })).toHaveAttribute('href', 'http://127.0.0.1:5173/create')
-  expect(posts).toEqual([])
+  await expect(page.getByLabel('配对码')).toHaveCount(0)
+  await expect(page.getByText(/设备端 AI/)).toBeVisible()
+  const jpeg = await sharp('public/heart.webp').resize(640, 480, { fit: 'contain', background: 'white' })
+    .flatten({ background: 'white' }).jpeg().toBuffer()
+  await page.locator('input[capture]').setInputFiles({ name: 'heart.jpg', mimeType: 'image/jpeg', buffer: jpeg })
+  expect(requests.filter(path => /\.(wasm|onnx)$/.test(path))).toEqual([])
+  await page.getByText('开始重绘').click()
+  await page.getByText('取消任务').click()
+  await expect(page.locator('.photo-preview.ready')).toHaveCount(1)
+  await page.getByText('开始重绘').click()
+  await expect(page.locator('.photo-preview.done, .photo-error')).toBeVisible({ timeout: 60000 })
+  await expect(page.locator('.photo-error')).toHaveCount(0)
+  expect(requests).toEqual(expect.arrayContaining(['/models/u2netp.onnx', '/models/facepaint.onnx']))
+  const download = page.waitForEvent('download')
+  await page.getByRole('button', { name: /下载 heart/ }).click()
+  const png = await readFile(await (await download).path())
+  await writeFile(info.outputPath('browser.png'), png)
+  expect(await sharp(png).metadata()).toMatchObject({ width: 512, height: 512, format: 'png', hasAlpha: true })
+  const alpha = await sharp(png).extractChannel('alpha').raw().toBuffer()
+  expect(alpha.filter(x => x === 0).length).toBeGreaterThan(30000)
+  expect(alpha.filter(x => x === 255).length).toBeGreaterThan(5000)
+  await page.getByRole('button', { name: /保存到个人素材库 heart/ }).click()
+  await expect(page.getByRole('button', { name: /已保存 heart/ })).toBeDisabled()
+  await page.screenshot({ path: info.outputPath('browser-ui.png'), fullPage: true })
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  await page.context().setOffline(true)
+  await page.getByText('复古平涂').click()
+  await page.getByRole('button', { name: /重新生成 heart/ }).click()
+  await expect(page.getByRole('button', { name: /保存到个人素材库 heart/ })).toBeEnabled({ timeout: 45000 })
+  const second = page.waitForEvent('download')
+  await page.getByRole('button', { name: /下载 heart/ }).click()
+  const flat = await sharp(await (await second).path()).raw().toBuffer()
+  const crayon = await sharp(png).raw().toBuffer()
+  expect(flat.filter((v, i) => Math.abs(v - crayon[i]!) > 5).length).toBeGreaterThan(5000)
+  expect(unexpected).toEqual([])
+})
+
+test('transparent PNG retains its cutout without loading the segmentation model', async ({ page }, info) => {
+  test.skip(info.project.name !== 'desktop')
+  test.setTimeout(60000)
+  const masks: string[] = []
+  await page.route('**/__local/healing', route => route.fulfill({ json: { supported: false } }))
+  await page.route('**/u2netp.onnx', route => { masks.push(route.request().url()); return route.abort() })
+  await page.goto('/create')
+  await expect(page.getByText(/设备端 AI/)).toBeVisible()
+  const buffer = await sharp('public/heart.webp').ensureAlpha().png().toBuffer()
+  await page.locator('input[type=file]').first().setInputFiles({ name: 'heart.png', mimeType: 'image/png', buffer })
+  await page.getByText('开始重绘').click()
+  await expect(page.locator('.photo-preview.done')).toBeVisible({ timeout: 45000 })
+  expect(masks).toEqual([])
+})
+
+test('failed model load preserves drafts and permits importing originals', async ({ page }) => {
+  await page.route('**/__local/healing', route => route.fulfill({ json: { supported: false } }))
+  await page.route('**/*.onnx', route => route.abort())
+  await page.goto('/create')
+  await expect(page.getByText(/设备端 AI/)).toBeVisible()
+  await page.locator('input[capture]').setInputFiles(Array(12).fill('public/heart.webp'))
+  await page.getByText('开始重绘').click()
+  await expect(page.locator('.photo-error')).toBeVisible({ timeout: 15000 })
+  await expect(page.locator('.photo-preview.done')).toHaveCount(0)
+  await expect(page.locator('.photo-preview.ready')).toHaveCount(11)
+  await page.getByText('使用原图').click()
+  await expect(page.locator('.photo-preview.done .style-imported img')).toHaveCount(12)
 })
 
 test('local Vulkan redraw, cancellation, PNG, saved material and game tiles', async ({ page }, info) => {

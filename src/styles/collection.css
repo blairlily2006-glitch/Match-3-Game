@@ -195,7 +195,8 @@
 .dream-settings { margin: 20px 0 0; text-align: center; }
 .dream-settings h2 { font-size: 17px; }
 .dream-settings p { margin-top: 5px; font-size: 13px; }
-.dream-controls { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; margin: 16px auto 0; max-width: 680px; }
+.dream-controls { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 24px; margin: 16px auto 0; max-width: 680px; }
+.dream-controls:has(> :nth-child(2):last-child) { max-width: 460px; }
 .dream-controls label, .dream-subject { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px; font-size: 13px; font-weight: 700; }
 .dream-controls input { width: 100%; accent-color: #277965; cursor: pointer; }
 .dream-subject { margin: 7px auto; justify-content: center; }

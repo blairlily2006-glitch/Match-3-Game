@@ -6,6 +6,7 @@ import { photoLimits, styleName } from '../domain/models'
 import { saveDeck, saveMaterial, type Material } from '../data/database'
 import { controls, defaults, healing, maxPhotoBytes, type Finish, type Subject } from '../data/healingAnime'
 import { redrawPhoto, supportsHealing } from '../data/localDiffusion'
+import { BrowserRedraw, BrowserUnavailable } from '../data/browserRedraw'
 import { connect, connection, RemoteUnavailable } from '../data/remote'
 import { Artwork, downloadArtwork, MaterialLibrary } from '../components/MaterialLibrary'
 import { CameraCapture } from '../components/CameraCapture'
@@ -29,7 +30,8 @@ export function CreateDeckPage() {
   const [code, setCode] = useState(connection.invite)
   const [connecting, setConnecting] = useState(false)
   const [pairError, setPairError] = useState('')
-  const supported = paired ? true : local
+  const browser = local === false && !paired
+  const [engine] = useState(() => new BrowserRedraw())
   const task = useRef<AbortController | null>(null)
   const [library, setLibrary] = useState(search.has('library'))
   const [lastSaved, setLastSaved] = useState<string>()
@@ -55,8 +57,8 @@ export function CreateDeckPage() {
   useEffect(() => {
     active.current = true
     void supportsHealing().then(setLocal)
-    return () => { active.current = false; task.current?.abort() }
-  }, [])
+    return () => { active.current = false; task.current?.abort(); engine.close() }
+  }, [engine])
 
   async function pairComputer() {
     if (busy) return
@@ -78,14 +80,14 @@ export function CreateDeckPage() {
 
   function disconnect() {
     connection.paired = undefined
+    connection.invite = ''
+    setCode('')
+    setPairError('')
     setPaired(undefined)
-    setPhotos(current => current.map(photo => photo.artwork ? photo : {
-      ...photo, state: 'done', error: undefined, artwork: photo.file, style: 'imported',
-    }))
   }
 
   async function generate(drafts: PhotoDraft[]) {
-    if (busy || !supported || task.current || !drafts.length) return
+    if (busy || local === undefined || task.current || !drafts.length) return
     setLibrary(false)
     setNotice(current => current.startsWith('已取消') ? '' : current)
     const controller = new AbortController()
@@ -94,10 +96,12 @@ export function CreateDeckPage() {
     for (const [index, photo] of drafts.entries()) {
       if (signal.aborted) break
       const report = (status: string) => setProgress(`${index + 1} / ${drafts.length} · ${status}`)
-      report(paired ? '连接远程引擎' : '连接本机引擎')
+      report(browser ? '准备设备端 AI' : paired ? '连接远程引擎' : '连接本机引擎')
       patchPhoto(photo.id, { state: 'working', error: undefined })
       try {
-        const artwork = await redrawPhoto(photo.file, photo.subject, options, report, signal, paired)
+        const artwork = browser
+          ? await engine.run(photo.file, options, report, signal)
+          : await redrawPhoto(photo.file, photo.subject, options, report, signal, paired)
         signal.throwIfAborted()
         patchPhoto(photo.id, { state: 'done', artwork, style: healing.skillId, materialId: undefined })
       } catch (error) {
@@ -105,7 +109,7 @@ export function CreateDeckPage() {
           state: photo.artwork ? 'done' : signal.aborted ? 'ready' : 'error',
           error: signal.aborted ? undefined : error instanceof Error ? error.message : '生成失败',
         })
-        if (error instanceof RemoteUnavailable) break
+        if (error instanceof RemoteUnavailable || error instanceof BrowserUnavailable) break
       }
     }
     task.current = null
@@ -113,13 +117,13 @@ export function CreateDeckPage() {
     setProgress('')
   }
 
-  async function importPhotos(files: File[], pngOnly: boolean) {
+  async function importPhotos(files: File[], pngOnly: boolean, replace: PhotoDraft[] = []) {
     if (busy || !files.length) return
     setSaving('import')
     const accepted: PhotoDraft[] = []
     let invalid = 0
     for (const file of files) {
-      if (accepted.length + photos.length >= photoLimits.max) break
+      if (accepted.length + photos.length - replace.length >= photoLimits.max) break
       try {
         if (file.size > maxPhotoBytes || !['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) throw new Error()
         if (pngOnly || file.type === 'image/png') {
@@ -132,7 +136,7 @@ export function CreateDeckPage() {
         accepted.push({ id: crypto.randomUUID(), file, artwork: file, style: 'imported', state: 'done', subject: '自动识别' })
       } catch { invalid++ }
     }
-    setPhotos(current => [...current, ...accepted])
+    setPhotos(current => [...current.filter(photo => !replace.includes(photo)), ...accepted])
     setNotice([invalid ? `${invalid} 张无法读取，请选择不超过 25 MB 的${pngOnly ? ' PNG' : '照片'}。` : '',
       files.length > accepted.length + invalid ? `每套卡组最多 ${photoLimits.max} 张，超出的图片没有添加。` : ''].join(' ').trim())
     setSaving(undefined)
@@ -145,11 +149,11 @@ export function CreateDeckPage() {
 
   function addFiles(files: FileList | File[], auto = false) {
     if (busy) return
-    if (supported === undefined) {
-      setNotice('正在连接本机引擎，请稍后再拖入照片。')
+    if (local === undefined) {
+      setNotice('正在准备 AI，请稍后再拖入照片。')
       return
     }
-    if (supported === false) return void importPhotos(Array.from(files), false)
+    if (browser && auto && !navigator.onLine) return void importPhotos(Array.from(files), false)
     const valid = Array.from(files).filter(file => file.size > 0 && file.size <= maxPhotoBytes &&
       ['image/png', 'image/jpeg', 'image/webp'].includes(file.type))
     const remaining = photoLimits.max - photos.length
@@ -251,9 +255,9 @@ export function CreateDeckPage() {
     <section className="page-wrap create-page">
       <div className="page-heading">
         <div><span className="eyebrow">HEALING ANIME</span><h1>{healing.name}</h1>
-          <p>{supported ? '透明背景小卡片' : '照片卡片'} · 单张可收藏，6–12 张可组成游戏卡组。</p></div>
+          <p>AI 重绘透明小卡片 · 单张可收藏，6–12 张可组成游戏卡组。</p></div>
       </div>
-      {local === false && <section className="remote-ai">
+      {local === false && (paired || connection.invite) && <section className="remote-ai">
         {paired ? <>
           <div className="pair-row">
             <strong><Wifi />远程 AI 已连接</strong>
@@ -270,14 +274,15 @@ export function CreateDeckPage() {
           </form>
           {pairError && <p role="alert">{pairError}</p>}
           <p>仅与可信电脑配对。AI 重绘会经 Cloudflare 上传照片，普通导入不会上传。</p>
+          <button className="secondary-action compact" disabled={busy} onClick={disconnect}>仅用设备端 AI</button>
         </>}
       </section>}
-      {supported && <div className="style-switch" role="group" aria-label="动画笔触">
+      <div className="style-switch" role="group" aria-label="动画笔触">
         {(Object.keys(healing.finishes) as Finish[]).map(finish =>
           <button key={finish} aria-pressed={options.finish === finish} disabled={busy}
             onClick={() => setOptions({ ...options, finish })}>
             {finish === '蜡笔绘本' ? <PencilLine /> : <Sparkles />}{finish}</button>)}
-      </div>}
+      </div>
 
       <input ref={input} hidden type="file" accept="image/*" multiple
         onChange={event => { if (event.target.files) addFiles(event.target.files); event.target.value = '' }} />
@@ -293,11 +298,11 @@ export function CreateDeckPage() {
         onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setDragging(false) }}
         onDrop={onDrop}>
         <img className="upload-mark" src={`${import.meta.env.BASE_URL}souvenirs.webp`} alt="" />
-        <h2>{supported === false ? '用原图或成品制作卡组' : paired ? '选择照片进行 AI 重绘' : '拖入照片，自动抠图重绘'}</h2>
+        <h2>{paired ? '选择照片进行 AI 重绘' : '拖入照片，自动抠图重绘'}</h2>
         <p>JPG、PNG 或 WebP · 每张最多 25 MB</p>
         <div className="upload-actions">
-          <button className="secondary-action" disabled={busy || supported === undefined} onClick={() => input.current?.click()}><ImagePlus />{supported === false ? '导入原图' : '选择照片'}</button>
-          <button className="secondary-action" disabled={busy || supported === undefined} onClick={openCamera}><Camera />拍一张</button>
+          <button className="secondary-action" disabled={busy || local === undefined} onClick={() => input.current?.click()}><ImagePlus />选择照片</button>
+          <button className="secondary-action" disabled={busy || local === undefined} onClick={openCamera}><Camera />拍一张</button>
           <button className="secondary-action" disabled={busy} onClick={() => pngInput.current?.click()}><ImagePlus />导入成品 PNG</button>
           <button className="secondary-action" disabled={busy} aria-expanded={library}
             onClick={() => setLibrary(value => !value)}><Images />从素材库添加</button>
@@ -309,27 +314,26 @@ export function CreateDeckPage() {
         picker={{ selected: photos.map(photo => photo.materialId), full: busy || photos.length >= photoLimits.max, add: addMaterial }} />}
 
       <section className="dream-settings">
-        {supported === undefined ? <p>正在连接本机引擎…</p> : supported ? <>
-          {!paired && <p>本机 AI · 首次下载约 3.2 GB，之后可离线重绘。照片不离开电脑。</p>}
-          <div className="dream-controls">{controls.map(key => {
-            const { label, min, max, unit } = healing.parameters[key]
+        {local === undefined ? <p>正在准备 AI…</p> : <>
+          {browser && <p>设备端 AI · 首次重绘加载约 28 MB，照片不上传。</p>}
+          {local && <p>本机 AI · 首次下载约 3.2 GB，之后可离线重绘。照片不离开电脑。</p>}
+          <div className="dream-controls">{controls.filter(key => !browser || key !== 'steps').map(key => {
+            const { min, max, unit } = healing.parameters[key]
+            const label = browser && key === 'structure' ? '轮廓增强' : healing.parameters[key].label
             return <label key={key}>{label}<span>{options[key]}{unit}</span>
               <input type="range" min={min} max={max} value={options[key]} disabled={busy}
                 aria-label={label} onChange={e => setOptions({ ...options, [key]: e.target.valueAsNumber })} />
             </label>
           })}</div>
-        </> : <>
-          <h2>蜡笔绘本 · 复古平涂</h2>
-          <p>未连接本机引擎。远程配对码由 Windows 端「启动线上重绘.cmd」生成。</p>
-          <div className="upload-actions">
-            <a className="secondary-action" href="https://github.com/blairlily2006-glitch/Match-3-Game/archive/refs/heads/main.zip"><Download />下载本机版</a>
-            <a className="secondary-action" href="http://127.0.0.1:5173/create" target="_blank" rel="noreferrer"><Sparkles />打开本机版</a>
-          </div>
         </>}
       </section>
       <div className="doodle-bar">
-        {supported && !progress && waiting.length > 0 && <button className="primary compact" disabled={busy}
-          onClick={() => void generate(waiting)}><Sparkles />开始重绘</button>}
+        {!progress && waiting.length > 0 && <>
+          <button className="primary compact" disabled={busy}
+            onClick={() => void generate(waiting)}><Sparkles />开始重绘</button>
+          <button className="secondary-action compact" disabled={busy}
+            onClick={() => void importPhotos(waiting.map(photo => photo.file), false, waiting)}><ImagePlus />使用原图</button>
+        </>}
         {progress && <p className="auto-progress" role="status"><LoaderCircle className="spin" />{progress}</p>}
         {progress && <button className="secondary-action" onClick={() => task.current?.abort()}><X />取消任务</button>}
       </div>
@@ -352,15 +356,15 @@ export function CreateDeckPage() {
                 title="移除照片" onClick={() => removePhoto(photo.id)}><X /></button>}
             </div>
             <span className="photo-file-name">{photo.file.name}</span>
-            {supported && <label className="dream-subject">主体
+            {(local || paired) && <label className="dream-subject">主体
               <select value={photo.subject} disabled={busy} aria-label={`主体 ${photo.file.name}`}
                 onChange={e => patchPhoto(photo.id, { subject: e.target.value as Subject })}>
                 {Object.keys(healing.subjects).map(name => <option key={name}>{name}</option>)}
               </select>
             </label>}
             {photo.state === 'done' && photo.artwork && <div className="artwork-tools">
-              {supported && <button title="重新生成" disabled={busy} aria-label={`重新生成 ${photo.file.name}`}
-                onClick={() => retryPhoto(photo)}><RefreshCw />{photos.length === 1 && '重画'}</button>}
+              <button title="重新生成" disabled={busy} aria-label={`重新生成 ${photo.file.name}`}
+                onClick={() => retryPhoto(photo)}><RefreshCw />{photos.length === 1 && '重画'}</button>
               <button title="下载图片" aria-label={`下载 ${photo.file.name}`}
                 onClick={() => downloadArtwork(photo.artwork!, photo.file.name, photo.style)}><Download />{photos.length === 1 && '下载'}</button>
               <button title={photo.materialId ? '已保存' : '保存到个人素材库'} disabled={busy || !!photo.materialId}

@@ -9,7 +9,7 @@ Your Photos. Your Little Games.
 - 响应式大厅、创建页、卡片工坊、卡组详情和游戏流程
 - 支持拖拽、相册、拍照和电脑文件导入
 - 每组支持 6–12 张照片
-- 「治愈系动画」本机 AI 抠图重绘：蜡笔绘本、复古平涂，两种笔触均导出透明 PNG
+- 「治愈系动画」在线浏览器 AI 和 Windows 本机 AI 抠图重绘：蜡笔绘本、复古平涂，两种笔触均导出透明 PNG
 - 支持原图对比、单张重画、下载 PNG 和收藏到个人素材库
 - 用 IndexedDB 保存原图、卡片图、个人素材、卡组、游戏进度和最佳成绩
 - 连连看：相同卡片连接路径最多两个转弯，支持提示、洗牌和倒计时
@@ -20,6 +20,18 @@ Your Photos. Your Little Games.
 ## 治愈系动画
 
 输出为 **512 × 512 的静态透明 PNG**，不是视频。支持 JPG、PNG、WebP，每张最多 25 MB、6400 万像素。建议选择主体清晰、遮挡少的照片。
+
+### 在线版（默认）
+
+直接打开[创建页](https://blairlily2006-glitch.github.io/Match-3-Game/#/create)，选择笔触和照片，点「开始重绘」。也可拖入照片自动重绘。无需邀请码，不用启动 Windows 程序，分享者的电脑可以关机。照片在访问者自己的手机或电脑浏览器内处理，不上传。
+
+首次重绘从本站按需加载约 28 MB 的模型和运行时（未压缩）。请使用支持 WebAssembly SIMD、模块 Worker 和 OffscreenCanvas 的浏览器，处理时保持该页面打开。速度取决于访问设备。加载失败时可以重试或点「使用原图」。同一创建页会复用已加载的模型，重新打开页面可能需要联网。
+
+在线版用 U²-NetP 分离主体，已有透明背景时保留原抠图；再用 FacePortrait V2 做动画风格迁移，按笔触、重绘强度和轮廓增强合成。与 Windows 扩散版的效果不同，复杂轮廓和非人像细节可能不准确。模型及运行时来源如下，上游许可文件见 [public/models](public/models)，再分发或商用前请核对相应权重的授权。
+
+- [U²-Net](https://github.com/xuebinqin/U-2-Net) 的 [rembg U²-NetP ONNX 版](https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx)。
+- [FacePortrait V2](https://github.com/bryandlee/animegan2-pytorch) 的 [512 像素 ONNX 转换版](https://github.com/Kazuhito00/AnimeGANv2-ONNX-Sample/blob/1597c3ad45b2db87e1ac4944ee62cfdb30d0670d/model/face_paint_512_v2_0.onnx)。
+- [ONNX Runtime Web](https://github.com/microsoft/onnxruntime)，使用单线程 WebAssembly 后端。
 
 ### Windows 本机版
 
@@ -33,7 +45,7 @@ Your Photos. Your Little Games.
 
 本机进程通过同源环回接口接收照片并执行推理，不使用在线生成服务或 API Key。图片不传给模型下载源，临时文件在任务结束时清理。下载、校验、模型加载和采样状态来自实际任务，网站取消批次时会保留已完成的图片。请勿同时启动多个转换任务。
 
-### 原理与限制
+### Windows 版原理与限制
 
 IS-Net 分离主体，保留已有透明抠图；等比裁剪居中后，CLIP 在有限类别中识别主体。DreamShaper 8 使用图生图扩散，ControlNet Canny 引导结构，最后再次分割插画并结合原始轮廓输出透明背景。无法分离主体时会提示换图。多人、细发、细线、透明物件和复杂背景可能出现误抠。扩散会改变脸部、颜色和小细节；识别不准可手动指定主体，相似度不足可降低重绘强度或提高轮廓保留。细节步数是完整采样计划，实际采样步数还取决于重绘强度。
 
@@ -66,6 +78,7 @@ npm run dev -- --host 127.0.0.1
 - `src/pages/LinkGamePages.tsx`：连连看关卡地图、游戏和结算
 - `src/pages/Match3GamePage.tsx`：消消乐关卡地图、游戏和结算
 - `src/data/healingAnime.ts`：独立 Skill 配置、提示词与参数范围
+- `src/data/browserRedraw.ts`、`src/data/redraw.worker.ts`：在线版设备端模型加载、推理和透明卡片合成
 - `src/data/localDiffusion.ts`、`server/diffusion.ts`：浏览器客户端与同源环回接口
 - `server/subject.ts`、`server/structure.ts`：主体分割、分类、透明合成与轮廓引导
 - `server/cli.ts`、`server/redraw.ts`、`server/modelCache.ts`：拖图入口、共享重绘流程和模型缓存
@@ -81,18 +94,18 @@ npm run dev -- --host 127.0.0.1
 
 ## GitHub Pages
 
-### 手机和朋友使用线上重绘
+### 可选：用邀请链接连接 Windows 显卡
 
-线上网页可以把重绘任务发到你的 Windows 电脑，使用与本机版相同的显卡和模型。手机不需要安装模型，也不需要连接同一个 Wi-Fi。
+普通线上重绘无需以下步骤。仅在希望使用 Windows 扩散模型时，才需通过专用邀请链接连接显卡。
 
 1. 在符合上方本机版要求的电脑上双击 `启动线上重绘.cmd`。首次启动会下载并校验 Cloudflare 隧道工具。保持窗口开启、电脑联网且不休眠。
 2. 在这台电脑上打开 `http://127.0.0.1:5188/`。手机扫描二维码，或将「复制邀请链接」得到的链接私发给可信的朋友。也可以在电脑上点「打开线上重绘」。
-3. 在网页上点「连接 AI」，选择笔触和照片，点「开始重绘」。也可在创建页手动输入配对码。配对仅保留在当前标签页内，刷新后需重新扫码或输入配对码。
+3. 在邀请页上点「连接 AI」，选择笔触和照片，点「开始重绘」。配对仅保留在当前标签页内，刷新后回到设备端 AI，需要远程版时重新打开邀请链接。
 4. 用完在电脑的配对页点「停止线上重绘」。关闭网页或点「断开连接」不会关闭电脑上的服务。每次重新启动服务都会生成新邀请，旧邀请失效。
 
 **隐私与限制**：持有邀请的人可以使用这台电脑的显卡，请勿公开二维码、配对码或邀请链接。点「开始重绘」「重画」或重试时，原图会经 Cloudflare 传至配对电脑，结果沿原路返回。普通导入不上传。临时隧道适合小范围试用，不能保证持续可用。远程任务按顺序处理，请勿同时运行其他本机重绘任务。
 
-未配对时仍可用原图或「导入成品 PNG」制作卡组。本机版和线上版的浏览器存储彼此独立，照片、素材与进度不会推送到仓库。
+两种模式均可用原图或「导入成品 PNG」制作卡组。本机版和线上版的浏览器存储彼此独立，照片、素材与进度不会推送到仓库。
 
 ### 发布
 
@@ -117,7 +130,7 @@ npm run test:ui
 
 Playwright 测试覆盖手机、平板和桌面尺寸，以及断网导入、生成卡片、保存卡组、进入游戏和真实操作流程。
 
-真实模型测试默认跳过。先准备 `portrait.jpg`、`cat.jpg`、`earphones.jpg`、`fruit.jpg`、`dog.jpg`、`burger.jpg` 六张本地样片，缓存好模型后在 PowerShell 中运行：
+在线版测试默认执行真实浏览器模型推理。Windows Vulkan 扩散测试默认跳过。先准备 `portrait.jpg`、`cat.jpg`、`earphones.jpg`、`fruit.jpg`、`dog.jpg`、`burger.jpg` 六张本地样片，缓存好模型后在 PowerShell 中运行：
 
 ```powershell
 $env:HEALING_PHOTOS = '样片目录的绝对路径'
