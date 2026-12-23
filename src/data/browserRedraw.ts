@@ -9,6 +9,10 @@ export type RedrawRequest = { id: string; file: Blob; options: Options } | { res
 export type RedrawEvent = { status: string } | { png: Blob } | { error: string; fatal: boolean }
 export class BrowserUnavailable extends Error {}
 
+declare global {
+  interface Window { redrawPreload?: Worker }
+}
+
 // One worker per creation page. The page awaits each image before sending the next.
 export class BrowserRedraw {
   private worker?: Worker
@@ -19,7 +23,9 @@ export class BrowserRedraw {
       throw new BrowserUnavailable('浏览器不支持设备端 AI，请更新浏览器或导入原图。')
     }
     if (!this.worker) {
-      const worker = this.worker = new Worker(new URL('./redraw.worker.ts', import.meta.url), { type: 'module' })
+      const worker = this.worker = window.redrawPreload ??
+        new Worker(new URL('./redraw.worker.ts', import.meta.url), { type: 'module' })
+      delete window.redrawPreload
       const controller = this.downloads = new AbortController()
       const timer = setTimeout(() => controller.abort(), 30000)
       const keys = Object.keys(resources) as Resource[]
