@@ -102,18 +102,61 @@ test('transparent PNG retains its cutout even if segmentation is unavailable', a
   await expect.poll(() => masks.length).toBe(2)
 })
 
-test('failed model load preserves drafts and permits importing originals', async ({ page }) => {
+test('failed transfer model keeps segmentation and processes the rest of the batch', async ({ page }) => {
   await page.route('**/__local/healing', route => route.fulfill({ json: { supported: false } }))
-  await page.route('**/facepaint.bin', route => route.abort())
+  let fail = true
+  await page.route('**/facepaint.bin', route => fail ? route.abort() : route.continue())
   await page.goto('/create')
   await expect(page.getByText(/设备端 AI/)).toBeVisible()
-  await page.locator('input[capture]').setInputFiles(Array(12).fill('public/heart.webp'))
+  const buffer = await sharp('public/heart.webp').flatten({ background: 'white' }).jpeg().toBuffer()
+  await page.locator('input[capture]').setInputFiles([{ name: 'one.jpg', mimeType: 'image/jpeg', buffer },
+    { name: 'two.webp', mimeType: 'image/webp', buffer: await readFile('public/star.webp') }])
   await page.getByText('开始重绘').click()
-  await expect(page.locator('.photo-error')).toBeVisible({ timeout: 15000 })
-  await expect(page.locator('.photo-preview.done')).toHaveCount(0)
-  await expect(page.locator('.photo-preview.ready')).toHaveCount(11)
-  await page.getByText('使用原图').click()
-  await expect(page.locator('.photo-preview.done .style-imported img')).toHaveCount(12)
+  await expect(page.locator('.photo-preview.done')).toHaveCount(2, { timeout: 15000 })
+  await expect(page.locator('.photo-mode').first()).toContainText('轻量重绘')
+  fail = false
+  await page.getByRole('button', { name: /重新生成 one/ }).click()
+  await expect(page.locator('.photo-mode').first()).toContainText('动画模型', { timeout: 15000 })
+  await expect(page.locator('.photo-mode').first()).toContainText('透明主体')
+  await page.getByText('保留全景').click()
+  await page.getByRole('button', { name: /重新生成 one/ }).click()
+  await expect(page.locator('.photo-mode').first()).toContainText('动画模型 · 全景', { timeout: 15000 })
+})
+
+test('touch redraw works with only the embedded model and no modern image APIs', async ({ page }, info) => {
+  test.skip(info.project.name !== 'phone')
+  await page.addInitScript(() => {
+    for (const key of ['Worker', 'WebAssembly', 'createImageBitmap']) Reflect.deleteProperty(window, key)
+    Reflect.deleteProperty(Crypto.prototype, 'randomUUID')
+    Reflect.deleteProperty(HTMLImageElement.prototype, 'decode')
+    Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal')
+    Reflect.deleteProperty(HTMLDialogElement.prototype, 'close')
+  })
+  await page.route('**/__local/healing', route => route.fulfill({ json: { supported: false } }))
+  await page.goto('/create')
+  const picker = page.waitForEvent('filechooser')
+  await page.getByRole('button', { name: '选择照片', exact: true }).tap()
+  await (await picker).setFiles(['public/heart.webp', 'public/star.webp'])
+  await page.getByText('开始重绘').tap()
+  await expect(page.locator('.photo-preview.done img')).toHaveCount(2)
+  await expect(page.locator('.photo-mode').first()).toContainText('轻量重绘')
+  await expect(page.locator('.photo-preview.done img').first()).toHaveJSProperty('naturalWidth', 512)
+  await page.getByRole('button', { name: /对比原图 heart/ }).tap()
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await page.getByRole('button', { name: '关闭预览' }).tap()
+  await expect(page.getByRole('dialog')).toBeHidden()
+})
+
+test('hanging model request cannot block a camera photo', async ({ page }, info) => {
+  test.skip(info.project.name !== 'phone')
+  await page.route('**/__local/healing', route => route.fulfill({ json: { supported: false } }))
+  await page.route('**/u2netp.bin', () => {})
+  await page.goto('/create')
+  const buffer = await sharp('public/heart.webp').flatten({ background: 'white' }).jpeg().toBuffer()
+  await page.locator('input[capture]').setInputFiles({ name: 'test.JPG', mimeType: 'image/jpg', buffer })
+  await page.getByText('开始重绘').tap()
+  await expect(page.locator('.photo-preview.done img')).toHaveJSProperty('naturalWidth', 512, { timeout: 17000 })
+  await expect(page.locator('.photo-mode')).toContainText('全景')
 })
 
 test('local Vulkan redraw, cancellation, PNG, saved material and game tiles', async ({ page }, info) => {

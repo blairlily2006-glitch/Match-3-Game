@@ -97,6 +97,6 @@ export function compileModel(buffer: ArrayBuffer) {
         tensors.delete(key)
       }
     })
-    return (heads ?? [steps.at(-1)!.output]).map(key => tensors.get(key)!.dataSync() as Float32Array)
+    return (heads ?? [steps[steps.length - 1]!.output]).map(key => tensors.get(key)!.dataSync() as Float32Array)
   })
 }

@@ -25,11 +25,13 @@ Your Photos. Your Little Games.
 
 直接打开[创建页](https://blairlily2006-glitch.github.io/Match-3-Game/#/create)，选择笔触和照片，点「开始重绘」。也可拖入照片自动重绘。无需邀请码，不用启动 Windows 程序，分享者的电脑可以关机。照片在访问者自己的手机或电脑浏览器内处理，不上传。
 
-创建页会提前并行加载压缩的抠图、五官定位、重绘模型和运行时，共约 4 MB。请使用支持 WebAssembly 和 Worker 的现代浏览器，处理时保持该页面打开。无需 OffscreenCanvas 或原生 gzip 解压，不支持 SIMD 时自动使用普通 WebAssembly。浏览器可以直接解码的 HEIC/HEIF 也可导入。首次耗时受网速和设备性能影响；同一创建页复用模型，最近一张照片调整笔触、强度或轮廓时还会复用推理结果。下载中断自动重试一次，仍然失败时可手动重试或点「使用原图」。
+创建页会提前并行加载压缩的抠图、五官定位、重绘模型和运行时，共约 4 MB。处理时保持页面打开。无需 OffscreenCanvas 或原生 gzip 解压，不支持 SIMD 时自动使用普通 WebAssembly。浏览器可以直接解码的 HEIC/HEIF 也可导入。首次耗时受网速和设备性能影响；同一创建页复用模型，最近一张照片调整笔触、强度或轮廓时可复用完整推理结果。
 
-原始权重放在 `models/`，不随网站发布。Vite 启动或构建时，`server/packModels.ts` 将三份固定 ONNX 图转成专用算子序列，量化卷积权重，用 gzip 压缩模型和运行时。浏览器以 160 像素抠图、重绘，以 256 像素定位五官，结合原图合成为 512 × 512 的透明 PNG。
+下载中断自动重试一次，每批照片共享 10.5 秒的模型加载等待时间。抠图不可用时保留全景，人脸定位不可用时不调整五官，动画模型、Worker 或 WebAssembly 不可用时自动切换内置轻量重绘。每张结果标明实际使用的模式。网络恢复后可重新生成。轻量模型由 `server/trainBrush.mjs` 使用项目内 10 张公开素材离线训练，学习 FacePortrait V2 的局部着色，不使用上传照片。
 
-在线版用 U²-NetP 分离主体，已有透明背景时保留原抠图；用 FacePortrait V2 做动画风格迁移，结合原图取色和画布笔触合成。YuNet 检测到清晰单人脸时，会根据五官位置绘制大眼、腮红、发丝等插画细节。与 Windows 扩散版的效果不同，遮挡、侧脸及复杂轮廓可能影响识别。模型及运行时来源如下，上游许可文件见 [public/models](public/models)，再分发或商用前请核对相应权重的授权。
+原始权重放在 `models/`，不随网站发布。Vite 启动或构建时，`server/packModels.ts` 将三份固定 ONNX 图转成专用算子序列，量化卷积权重，用 gzip 压缩模型和运行时。浏览器以 160 像素抠图，以 256 像素定位五官和重绘，结合原图合成为 512 × 512 的 PNG。
+
+在线版可选「保留全景」或用 U²-NetP 自动分离主体，已有透明背景时保留原抠图。FacePortrait V2 做动画风格迁移，结合原图取色和画布笔触合成。YuNet 检测到清晰单人脸时，会根据五官位置局部调整原图比例，不套用固定头像。在线版不是扩散生成，不会额外创作场景或角色。遮挡、侧脸及复杂轮廓可能影响识别。模型及运行时来源如下，上游许可文件见 [public/models](public/models)，再分发或商用前请核对相应权重的授权。
 
 - [U²-Net](https://github.com/xuebinqin/U-2-Net) 的 [rembg U²-NetP ONNX 版](https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx)。
 - [FacePortrait V2](https://github.com/bryandlee/animegan2-pytorch) 的 [512 像素 ONNX 转换版](https://github.com/Kazuhito00/AnimeGANv2-ONNX-Sample/blob/1597c3ad45b2db87e1ac4944ee62cfdb30d0670d/model/face_paint_512_v2_0.onnx)。

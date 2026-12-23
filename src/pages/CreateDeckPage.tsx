@@ -6,22 +6,41 @@ import { photoLimits, styleName } from '../domain/models'
 import { saveDeck, saveMaterial, type Material } from '../data/database'
 import { controls, defaults, healing, maxPhotoBytes, type Finish, type Subject } from '../data/healingAnime'
 import { redrawPhoto, supportsHealing } from '../data/localDiffusion'
-import { BrowserRedraw, BrowserUnavailable, readPhoto } from '../data/browserRedraw'
+import { BrowserRedraw, readPhoto, thumbnail } from '../data/browserRedraw'
 import { connect, connection, RemoteUnavailable } from '../data/remote'
 import { Artwork, downloadArtwork, MaterialLibrary } from '../components/MaterialLibrary'
 import { CameraCapture } from '../components/CameraCapture'
 
 function isPhoto(file: File, nativeFormats: boolean) {
   if (!file.size || file.size > maxPhotoBytes) return false
-  if (['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) return true
+  if (['image/png', 'image/jpeg', 'image/jpg', 'image/pjpeg', 'image/webp'].includes(file.type)) return true
   if (nativeFormats && ['image/heic', 'image/heif'].includes(file.type)) return true
-  return !file.type && (/\.(png|jpe?g|webp)$/i.test(file.name) || nativeFormats && /\.hei[cf]$/i.test(file.name))
+  return (!file.type || file.type === 'application/octet-stream') &&
+    (/\.(png|jpe?g|webp)$/i.test(file.name) || nativeFormats && /\.hei[cf]$/i.test(file.name))
+}
+
+function newId() {
+  return crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint8Array(16)),
+    byte => byte.toString(16).padStart(2, '0')).join('')
+}
+
+function DraftThumbnail({ file }: { file: File }) {
+  const [src, setSrc] = useState<string>()
+  useEffect(() => {
+    const controller = new AbortController()
+    void thumbnail(file, controller.signal).then(url => {
+      if (!controller.signal.aborted) setSrc(url)
+    }).catch(() => {})
+    return () => controller.abort()
+  }, [file])
+  return src ? <img src={src} alt={file.name} /> : <ImagePlus />
 }
 
 interface PhotoDraft {
   id: string
   file: File
   artwork?: Blob
+  mode?: string
   subject: Subject
   style: RedrawStyle
   materialId?: string
@@ -32,6 +51,7 @@ interface PhotoDraft {
 export function CreateDeckPage() {
   const [search] = useSearchParams()
   const [options, setOptions] = useState(defaults)
+  const [scene, setScene] = useState(false)
   const [local, setLocal] = useState<boolean>()
   const [paired, setPaired] = useState(connection.paired)
   const [code, setCode] = useState(connection.invite)
@@ -70,6 +90,18 @@ export function CreateDeckPage() {
   useEffect(() => {
     if (browser && !connection.invite && !library && navigator.onLine) engine.warmup()
   }, [browser, engine, library, code])
+
+  function compare(photo: PhotoDraft) {
+    setPreview(photo)
+    if (dialog.current?.showModal) dialog.current.showModal()
+    else dialog.current?.setAttribute('open', '')
+  }
+
+  function closePreview() {
+    if (dialog.current?.close) dialog.current.close()
+    else dialog.current?.removeAttribute('open')
+    setPreview(undefined)
+  }
 
   async function pairComputer() {
     if (busy) return
@@ -110,17 +142,17 @@ export function CreateDeckPage() {
       report(browser ? '准备设备端 AI' : paired ? '连接远程引擎' : '连接本机引擎')
       patchPhoto(photo.id, { state: 'working', error: undefined })
       try {
-        const artwork = browser
-          ? await engine.run(photo.id, photo.file, options, report, signal)
-          : await redrawPhoto(photo.file, photo.subject, options, report, signal, paired)
+        const result = browser
+          ? await engine.run(photo.id, photo.file, options, report, signal, scene)
+          : { artwork: await redrawPhoto(photo.file, photo.subject, options, report, signal, paired), mode: undefined }
         if (signal.aborted) throw signal.reason
-        patchPhoto(photo.id, { state: 'done', artwork, style: healing.skillId, materialId: undefined })
+        patchPhoto(photo.id, { state: 'done', ...result, style: healing.skillId, materialId: undefined })
       } catch (error) {
         patchPhoto(photo.id, {
           state: photo.artwork ? 'done' : signal.aborted ? 'ready' : 'error',
           error: signal.aborted ? undefined : error instanceof Error ? error.message : '生成失败',
         })
-        if (error instanceof RemoteUnavailable || error instanceof BrowserUnavailable) break
+        if (error instanceof RemoteUnavailable) break
       }
     }
     task.current = null
@@ -143,7 +175,7 @@ export function CreateDeckPage() {
             header.getUint32(16) * header.getUint32(20) > 64000000) throw new Error()
         }
         await readPhoto(file)
-        accepted.push({ id: crypto.randomUUID(), file, artwork: file, style: 'imported', state: 'done', subject: '自动识别' })
+        accepted.push({ id: newId(), file, artwork: file, style: 'imported', state: 'done', subject: '自动识别' })
       } catch { invalid++ }
     }
     setPhotos(current => [...current.filter(photo => !replace.includes(photo) ||
@@ -168,7 +200,7 @@ export function CreateDeckPage() {
     const valid = Array.from(files).filter(file => isPhoto(file, browser))
     const remaining = photoLimits.max - photos.length
     const accepted: PhotoDraft[] = valid.slice(0, remaining).map(file => ({
-      id: crypto.randomUUID(), file, state: 'ready', subject: '自动识别', style: healing.skillId,
+      id: newId(), file, state: 'ready', subject: '自动识别', style: healing.skillId,
     }))
     if (accepted.length < valid.length) setNotice(`每套卡组最多 ${photoLimits.max} 张，超出的图片没有添加。`)
     else if (valid.length < files.length) setNotice('请选择不超过 25 MB 的 JPG、PNG 或 WebP 照片。')
@@ -189,7 +221,7 @@ export function CreateDeckPage() {
 
   function addMaterial(material: Material) {
     if (busy || photos.length >= photoLimits.max) return
-    setPhotos(current => [...current, { id: crypto.randomUUID(), file: material.file, artwork: material.artwork,
+    setPhotos(current => [...current, { id: newId(), file: material.file, artwork: material.artwork,
       subject: '自动识别', style: material.style, state: 'done', materialId: material.id }])
     setNotice('')
   }
@@ -198,7 +230,7 @@ export function CreateDeckPage() {
     if (busy || !photo.artwork || photo.materialId) return
     setSaving('material')
     setNotice('')
-    const id = crypto.randomUUID()
+    const id = newId()
     try {
       await saveMaterial({ id, file: photo.file, artwork: photo.artwork, style: photo.style, createdAt: Date.now() })
       setLastSaved(id)
@@ -221,7 +253,7 @@ export function CreateDeckPage() {
     if (!generated || busy) return
     setSaving('deck')
     setNotice('')
-    const id = crypto.randomUUID()
+    const id = newId()
     const now = Date.now()
     const images = new Map<string, Blob>()
     const cards: Card[] = photos.map((photo, index) => {
@@ -231,7 +263,7 @@ export function CreateDeckPage() {
       images.set(artworkId, photo.artwork)
       const baseName = photo.file.name.replace(/\.[^.]+$/, '').trim()
       return {
-        id: crypto.randomUUID(),
+        id: newId(),
         name: baseName || `小卡片 ${index + 1}`,
         sourceImageId,
         artworkId,
@@ -308,7 +340,7 @@ export function CreateDeckPage() {
         onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setDragging(false) }}
         onDrop={onDrop}>
         <img className="upload-mark" src={`${import.meta.env.BASE_URL}souvenirs.webp`} alt="" />
-        <h2>{paired ? '选择照片进行 AI 重绘' : '拖入照片，自动抠图重绘'}</h2>
+        <h2>{paired || (browser && scene) ? '选择照片进行 AI 重绘' : '拖入照片，自动抠图重绘'}</h2>
         <p>JPG、PNG 或 WebP · 每张最多 25 MB</p>
         <div className="upload-actions">
           <button className="secondary-action" disabled={busy || local === undefined} onClick={() => input.current?.click()}><ImagePlus />选择照片</button>
@@ -325,7 +357,13 @@ export function CreateDeckPage() {
 
       <section className="dream-settings">
         {local === undefined ? <p>正在准备 AI…</p> : <>
-          {browser && <p>设备端 AI · 首次加载约 4 MB，照片不上传。</p>}
+          {browser && <>
+            <p>设备端 AI · 首次加载约 4 MB，照片不上传。</p>
+            <div className="style-switch" role="group" aria-label="画面范围">
+              <button aria-pressed={!scene} disabled={busy} onClick={() => setScene(false)}>自动抠图</button>
+              <button aria-pressed={scene} disabled={busy} onClick={() => setScene(true)}>保留全景</button>
+            </div>
+          </>}
           {local && <p>本机 AI · 首次下载约 3.2 GB，之后可离线重绘。照片不离开电脑。</p>}
           <div className="dream-controls">{controls.filter(key => !browser || key !== 'steps').map(key => {
             const { min, max, unit } = healing.parameters[key]
@@ -354,11 +392,11 @@ export function CreateDeckPage() {
           {photos.map(photo => <article className={`photo-preview ${photo.state}`} key={photo.id}>
             <div className="photo-preview__image">
               <span className={`preview-tile style-${photo.style}`}>
-                {photo.artwork || photo.state !== 'error'
-                  ? <Artwork blob={photo.artwork ?? photo.file} name={photo.file.name} /> : <ImagePlus />}
+                {photo.artwork ? <Artwork blob={photo.artwork} name={photo.file.name} /> :
+                  photo.state === 'error' ? <ImagePlus /> : <DraftThumbnail file={photo.file} />}
               </span>
               {photo.artwork && <button className="zoom-art" title={photo.style === 'imported' ? '预览' : '对比原图'}
-                aria-label={`${photo.style === 'imported' ? '预览' : '对比原图'} ${photo.file.name}`} onClick={() => { setPreview(photo); dialog.current?.showModal() }}>
+                aria-label={`${photo.style === 'imported' ? '预览' : '对比原图'} ${photo.file.name}`} onClick={() => compare(photo)}>
                 <ZoomIn /></button>}
               {photo.state === 'working' && <span className="photo-overlay"><LoaderCircle /></span>}
               {photo.state === 'done' && <span className="generated-check"><Check /></span>}
@@ -366,6 +404,7 @@ export function CreateDeckPage() {
                 title="移除照片" onClick={() => removePhoto(photo.id)}><X /></button>}
             </div>
             <span className="photo-file-name">{photo.file.name}</span>
+            {photo.mode && <span className="photo-mode">{photo.mode}</span>}
             {(local || paired) && <label className="dream-subject">主体
               <select value={photo.subject} disabled={busy} aria-label={`主体 ${photo.file.name}`}
                 onChange={e => patchPhoto(photo.id, { subject: e.target.value as Subject })}>
@@ -390,8 +429,8 @@ export function CreateDeckPage() {
       </section>}
 
       <dialog ref={dialog} className="compare-art" aria-label="卡片对比" onClose={() => setPreview(undefined)}
-        onClick={event => { if (event.target === event.currentTarget) dialog.current?.close() }}>
-        <button className="icon-action" aria-label="关闭预览" onClick={() => dialog.current?.close()}><X /></button>
+        onClick={event => { if (event.target === event.currentTarget) closePreview() }}>
+        <button className="icon-action" aria-label="关闭预览" onClick={closePreview}><X /></button>
         {preview?.artwork && <div>
           {preview.style !== 'imported' && <figure><Artwork blob={preview.file} name={preview.file.name} /><figcaption>原图</figcaption></figure>}
           <figure><Artwork blob={preview.artwork} name={styleName(preview.style)} /><figcaption>{styleName(preview.style)}</figcaption></figure>

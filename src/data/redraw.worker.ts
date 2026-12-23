@@ -13,9 +13,11 @@ function unpack(resource: Resource) {
 }
 
 const ready = unpack('runtime').then(initialize)
-function load(resource: Resource) {
-  return Promise.all([unpack(resource), ready]).then(([bytes]) => compileModel(bytes))
+async function load(resource: Exclude<Resource, 'runtime'>) {
+  const session = await Promise.all([unpack(resource), ready]).then(([bytes]) => compileModel(bytes))
     .catch(error => { console.error(error); return undefined })
+  postMessage({ ready: resource, loaded: !!session } satisfies RedrawEvent)
+  return session
 }
 const models = { u2netp: load('u2netp'), facepaint: load('facepaint'), yunet: load('yunet') }
 
@@ -30,8 +32,6 @@ self.onmessage = async ({ data }: MessageEvent<RedrawRequest>) => {
     const session = await models[model]
     if (!session) throw new Error(`Cannot initialize ${model}`)
     const segment = model === 'u2netp'
-    const status = segment ? 'AI 分离主体' : model === 'yunet' ? 'AI 定位五官' : 'AI 动画重绘'
-    postMessage({ status } satisfies RedrawEvent)
     const rgb = new Float32Array(width * width * 3)
     const mean = segment ? [.485, .456, .406] : [.5, .5, .5]
     const std = segment ? [.229, .224, .225] : [.5, .5, .5]

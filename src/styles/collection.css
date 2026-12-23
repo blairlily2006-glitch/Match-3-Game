@@ -97,6 +97,7 @@
 .pair-row strong { font-size: 14px; }
 .remote-ai p { margin: 10px auto 0; max-width: 520px; font-size: 13px; overflow-wrap: anywhere; }
 .remote-ai [role=alert] { color: #92224b; font-weight: 700; }
+.photo-mode { display: block; font-size: 12px; text-align: center; color: var(--ink); }
 .style-switch {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -234,6 +235,8 @@ dialog.camera-capture { width: min(92%, 640px); padding: 14px 14px 20px; text-al
 .camera-capture video { width: 100%; max-height: 60dvh; margin: 8px auto 14px; border-radius: 8px; }
 .camera-capture p { margin: 12px 0 22px; }
 dialog.compare-art { width: min(92%, 1000px); padding: 14px; }
+dialog.compare-art:not([open]) { display: none; }
+dialog.compare-art[open] { position: fixed; inset: 0; z-index: 100; margin: auto; max-height: 92vh; overflow: auto; }
 .compare-art > button, .camera-capture .icon-action { display: flex; margin-left: auto; }
 .compare-art > div { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; text-align: center; }
 .compare-art img { width: 100%; aspect-ratio: 1; object-fit: contain; max-height: 65dvh; margin-bottom: 8px; }

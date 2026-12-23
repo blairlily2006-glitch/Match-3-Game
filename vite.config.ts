@@ -39,6 +39,7 @@ const redraw: Plugin = {
 }
 
 export default defineConfig({
+  build: { target: 'es2020' },
   plugins: [diffusionPlugin, react(), tailwindcss(), redraw],
   optimizeDeps: { include: ['@tensorflow/tfjs-core', '@tensorflow/tfjs-backend-wasm'] },
   server: { fs: { deny: ['.env', '.env.*', '*.{crt,pem}', '**/.git/**', '**/.tools/**'] } },

@@ -1,5 +1,5 @@
 export const maskSize = 160
-export const paintSize = 160
+export const paintSize = 256
 export const faceSize = 256
 
 // Tiny i8x16.splat module used before selecting which runtime to download.

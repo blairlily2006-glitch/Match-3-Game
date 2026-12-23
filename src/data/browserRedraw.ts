@@ -6,14 +6,15 @@ import u2netp from '../../models/packed/u2netp.bin?url'
 import yunet from '../../models/packed/yunet.bin?url'
 import { maskSize, paintSize, faceSize, simdProbe } from './redrawSizes'
 import { locateFace, illustrate, type Portrait } from './illustrate'
+import { features, hidden, inputs, predict } from './brushFeatures'
+import brushWeights from './brushWeights.json'
 
 const resources = { runtime, facepaint, u2netp, yunet }
 export type Resource = keyof typeof resources
 type Model = Exclude<Resource, 'runtime'>
 export type RedrawRequest = { model: Model; pixels: Uint8ClampedArray; width: number } |
   { resource: Resource; bytes?: ArrayBuffer }
-export type RedrawEvent = { status: string } | { output: Float32Array[] } | { error: Model }
-export class BrowserUnavailable extends Error {}
+export type RedrawEvent = { ready: Model; loaded: boolean } | { output: Float32Array[] } | { error: Model }
 const names = { u2netp: '抠图', facepaint: '动画', yunet: '人像' }
 const size = 512
 
@@ -34,14 +35,19 @@ function canvas(width: number, height = width) {
   return ctx
 }
 
-export async function readPhoto(file: Blob) {
+export async function readPhoto(file: Blob, longest = size) {
   const url = URL.createObjectURL(file)
   const image = new Image()
   try {
-    image.src = url
-    await image.decode().catch(() => { throw new Error('无法读取这张照片，请选择 JPG、PNG 或 WebP。') })
+    await new Promise<void>((resolve, reject) => {
+      const fail = () => reject(new Error('照片无法解码，请转成 JPG 或 PNG 后再试。'))
+      const timer = setTimeout(fail, 15000)
+      image.onload = () => { clearTimeout(timer); resolve() }
+      image.onerror = () => { clearTimeout(timer); fail() }
+      image.src = url
+    })
     if (image.naturalWidth * image.naturalHeight > 64000000) throw new Error('照片超过 6400 万像素，请缩小后重试。')
-    const scale = size / Math.max(image.naturalWidth, image.naturalHeight)
+    const scale = longest / Math.max(image.naturalWidth, image.naturalHeight)
     const w = Math.max(1, Math.round(image.naturalWidth * scale))
     const h = Math.max(1, Math.round(image.naturalHeight * scale))
     const source = canvas(w, h)
@@ -51,6 +57,41 @@ export async function readPhoto(file: Blob) {
     image.removeAttribute('src')
     URL.revokeObjectURL(url)
   }
+}
+
+// Do not let a grid of camera originals pin twelve full-resolution decodes.
+let previews = Promise.resolve()
+export function thumbnail(file: Blob, signal: AbortSignal) {
+  const next = previews.then(async () => {
+    if (signal.aborted) return
+    const { canvas } = await readPhoto(file, 192)
+    try {
+      return canvas.toDataURL('image/png')
+    } finally {
+      canvas.width = 0
+    }
+  })
+  previews = next.then(() => {}, () => {})
+  return next
+}
+
+function lightBrush(frame: ImageData) {
+  const { width, data } = frame
+  const rgb = new Float32Array(width * width * 3)
+  for (let i = 0; i < width * width; i++) {
+    const alpha = data[i * 4 + 3]! / 255
+    for (let c = 0; c < 3; c++) rgb[3 * i + c] = 1 - alpha * (255 - data[4 * i + c]!) / 127.5
+  }
+  const sample = features(rgb, width)
+  const w = new Float32Array(brushWeights)
+  const x = new Float32Array(inputs), h = new Float32Array(hidden), y = new Float32Array(3)
+  const output = new Float32Array(rgb.length)
+  for (let i = 0; i < width * width; i++) {
+    sample(i, x)
+    predict(w, x, h, y)
+    output.set(y, 3 * i)
+  }
+  return output
 }
 
 function fit(source: CanvasRenderingContext2D) {
@@ -75,7 +116,23 @@ function fit(source: CanvasRenderingContext2D) {
 function resize(source: CanvasRenderingContext2D, width: number) {
   const target = canvas(width)
   target.drawImage(source.canvas, 0, 0, width, width)
-  return target.getImageData(0, 0, width, width)
+  const image = target.getImageData(0, 0, width, width)
+  target.canvas.width = 0
+  return image
+}
+
+// FacePortrait expects a close-up. Give small faces the full inference
+// resolution, then feather the result back without cropping the card itself.
+function paintInput(card: CanvasRenderingContext2D, face?: Portrait) {
+  if (!face || face.width < 54 || face.width > 285) return { frame: resize(card, paintSize) }
+  const side = face.width * 1.55
+  const x = (face.left.x + face.right.x) / 2 - side * .5
+  const y = (face.left.y + face.right.y) / 2 - side * .46
+  const closeup = canvas(paintSize)
+  closeup.drawImage(card.canvas, x, y, side, side, 0, 0, paintSize, paintSize)
+  const frame = closeup.getImageData(0, 0, paintSize, paintSize)
+  closeup.canvas.width = 0
+  return { frame, crop: { x, y, side } }
 }
 
 // Canvas downscaling in some WebViews aliases fine fabric into background.
@@ -132,15 +189,23 @@ function trimMask(frame: ImageData) {
 export class BrowserRedraw {
   private worker?: Worker
   private downloads?: AbortController
-  private previous?: { id: string; source: ImageData; painting: ImageData; face?: Portrait }
+  private ready = new Map<Model, boolean>()
+  private notify?: (message?: RedrawEvent) => void
+  private batch?: AbortSignal
+  private deadline = 0
+  private previous?: { id: string; source: ImageData; painting: ImageData; face?: Portrait; mode: string; scene: boolean; reusable: boolean }
 
   private start() {
-    if (!window.Worker || !window.WebAssembly) throw new BrowserUnavailable('请用支持 WebAssembly 的浏览器打开重绘页面。')
+    if (!window.Worker || !window.WebAssembly) return
     if (!this.worker) {
       const worker = this.worker = window.redrawPreload ??
         new Worker(new URL('./redraw.worker.ts', import.meta.url), { type: 'module' })
       delete window.redrawPreload
-      worker.onerror = () => this.close()
+      worker.onerror = worker.onmessageerror = () => this.close()
+      worker.onmessage = ({ data }: MessageEvent<RedrawEvent>) => {
+        if ('ready' in data) this.ready.set(data.ready, data.loaded)
+        this.notify?.(data)
+      }
       this.downloads = new AbortController()
       for (const key of Object.keys(resources) as Resource[]) void this.download(worker, key, this.downloads.signal)
       delete window.redrawDownloads
@@ -155,7 +220,7 @@ export class BrowserRedraw {
       const controller = pending?.controller ?? new AbortController()
       const stop = () => controller.abort()
       signal.addEventListener('abort', stop)
-      const timer = setTimeout(stop, 60000)
+      const timer = setTimeout(stop, 18000)
       try {
         const response = await (pending?.response ?? fetch(url, {
           signal: controller.signal, cache: attempt ? 'reload' : import.meta.env.PROD ? 'force-cache' : 'default',
@@ -180,6 +245,8 @@ export class BrowserRedraw {
   }
 
   close() {
+    this.notify?.()
+    this.ready.clear()
     this.downloads?.abort()
     this.downloads = undefined
     this.worker?.terminate()
@@ -187,90 +254,139 @@ export class BrowserRedraw {
     this.previous = undefined
   }
 
-  private async prepare(file: Blob, report: (status: string) => void, signal: AbortSignal) {
+  // All photos in a batch share one download budget. A slow download can
+  // finish in the background, without sending stale inference results.
+  private async infer(model: Model, frame: ImageData, report: (status: string) => void, signal: AbortSignal) {
+    const worker = this.worker
+    if (!worker || signal.aborted) return
+    return new Promise<Float32Array[] | undefined>(resolve => {
+      let timer: ReturnType<typeof setTimeout>
+      const done = (output?: Float32Array[]) => {
+        clearTimeout(timer)
+        signal.removeEventListener('abort', abort)
+        this.notify = undefined
+        resolve(output)
+      }
+      const abort = () => this.close()
+      const run = () => {
+        if (!this.ready.get(model)) return done()
+        clearTimeout(timer)
+        report(`AI ${names[model]}推理`)
+        timer = setTimeout(abort, 12000)
+        this.notify = message => {
+          if (!message || 'error' in message) done()
+          else if ('output' in message) done(message.output)
+        }
+        try {
+          worker.postMessage({ model, pixels: frame.data, width: frame.width } satisfies RedrawRequest)
+        } catch { this.close() }
+      }
+      signal.addEventListener('abort', abort, { once: true })
+      if (this.ready.has(model)) return run()
+      if (Date.now() >= this.deadline) return done()
+      report(`加载 AI ${names[model]}模型`)
+      timer = setTimeout(() => done(), this.deadline - Date.now())
+      this.notify = message => {
+        if (!message) done()
+        else if ('ready' in message && message.ready === model) run()
+      }
+    })
+  }
+
+  private async prepare(file: Blob, report: (status: string) => void, signal: AbortSignal, scene: boolean) {
+    if (signal !== this.batch) {
+      this.batch = signal
+      this.deadline = Date.now() + 10500
+      if ([...this.ready.values()].includes(false)) this.close()
+      this.warmup()
+    }
     const source = await readPhoto(file)
     if (signal.aborted) throw signal.reason
-    const worker = this.start()
-    const infer = async (model: Model, frame: ImageData) => {
-      if (signal.aborted) throw signal.reason
-      report(`加载 AI ${names[model]}模型`)
-      let stop: () => void
-      let timer: ReturnType<typeof setTimeout>
-      try {
-        return await new Promise<Float32Array[]>((resolve, reject) => {
-          stop = () => reject(signal.reason)
-          signal.addEventListener('abort', stop, { once: true })
-          const fail = () => reject(new BrowserUnavailable(`AI ${names[model]}模型无法运行，请检查网络后重试。`))
-          timer = setTimeout(fail, 135000)
-          worker.onerror = worker.onmessageerror = fail
-          worker.onmessage = ({ data }: MessageEvent<RedrawEvent>) => {
-            if ('status' in data) {
-              clearTimeout(timer)
-              timer = setTimeout(fail, 45000)
-              report(data.status)
-            } else if ('output' in data) resolve(data.output)
-            else fail()
-          }
-          worker.postMessage({ model, pixels: frame.data, width: frame.width } satisfies RedrawRequest)
-        })
-      } finally {
-        clearTimeout(timer!)
-        signal.removeEventListener('abort', stop!)
-        worker.onmessage = worker.onmessageerror = null
-        worker.onerror = () => this.close()
-      }
-    }
     const { width, height } = source.canvas
     const { data } = source.getImageData(0, 0, width, height)
     let transparent = 0
     for (let i = 3; i < data.length; i += 4) if (data[i]! < 250) transparent++
-    if (transparent < width * height * .005) {
+    let full = transparent < width * height * .005
+    if (!scene && full) {
       const frame = maskInput(data, width, height)
-      const scores = (await infer('u2netp', frame))[0]!
+      const scores = (await this.infer('u2netp', frame, report, signal))?.[0]
       let low = 1, high = 0
-      for (const score of scores) {
+      for (const score of scores ?? []) {
         low = Math.min(low, score)
         high = Math.max(high, score)
       }
-      if (high - low < .05) throw new Error('未识别到主体，请换一张主体清晰的照片。')
-      for (let i = 0; i < scores.length; i++) frame.data[i * 4 + 3] = ((scores[i]! - low) / (high - low) - .25) * 510
-      trimMask(frame)
-      const mask = canvas(maskSize)
-      mask.putImageData(frame, 0, 0)
-      source.globalCompositeOperation = 'destination-in'
-      source.drawImage(mask.canvas, 0, 0, width, height)
+      if (scores && high - low >= .05) {
+        let count = 0
+        for (let i = 0; i < scores.length; i++) {
+          const alpha = (scores[i]! - low) / (high - low)
+          frame.data[i * 4 + 3] = (alpha - .38) * 860
+          if (alpha > .6) count++
+        }
+        if (count > scores.length * .025 && count < scores.length * .95) {
+          trimMask(frame)
+          const mask = canvas(maskSize)
+          mask.putImageData(frame, 0, 0)
+          source.globalCompositeOperation = 'destination-in'
+          source.drawImage(mask.canvas, 0, 0, width, height)
+          mask.canvas.width = 0
+          full = false
+        }
+      }
     }
+    if (signal.aborted) throw signal.reason
     const card = fit(source)
+    source.canvas.width = 0
     const original = card.getImageData(0, 0, size, size)
-    const face = locateFace(await infer('yunet', resize(card, faceSize)))
-    const frame = resize(card, paintSize)
-    const rgb = (await infer('facepaint', frame))[0]!
+    const heads = await this.infer('yunet', resize(card, faceSize), report, signal)
+    const face = heads && locateFace(heads)
+    const { frame, crop } = paintInput(card, face)
+    const model = (await this.infer('facepaint', frame, report, signal))?.[0]
+    if (signal.aborted) throw signal.reason
+    if (!model) report('内置轻量重绘')
+    const rgb = model ?? lightBrush(frame)
     for (let i = 0; i < paintSize * paintSize; i++) {
       for (let c = 0; c < 3; c++) frame.data[4 * i + c] = (rgb[3 * i + c]! + 1) * 127.5
       frame.data[4 * i + 3] = 255
     }
     const painting = canvas(paintSize)
     painting.putImageData(frame, 0, 0)
-    card.drawImage(painting.canvas, 0, 0, size, size)
-    return { source: original, painting: card.getImageData(0, 0, size, size), face }
+    if (crop) {
+      const half = paintSize / 2
+      const fade = painting.createRadialGradient(half, half, half * .62, half, half, half)
+      fade.addColorStop(0, '#fff')
+      fade.addColorStop(1, 'rgba(255,255,255,0)')
+      painting.globalCompositeOperation = 'destination-in'
+      painting.fillStyle = fade
+      painting.fillRect(0, 0, paintSize, paintSize)
+      card.drawImage(painting.canvas, crop.x, crop.y, crop.side, crop.side)
+    } else card.drawImage(painting.canvas, 0, 0, size, size)
+    const result = card.getImageData(0, 0, size, size)
+    painting.canvas.width = card.canvas.width = 0
+    const mode = `${model ? '动画模型' : '轻量重绘'} · ${full ? '全景' : '透明主体'}`
+    return { source: original, painting: result, face, mode, scene, reusable: !!model && !!heads && (scene || !full) }
   }
 
-  async run(id: string, file: Blob, options: Options, report: (status: string) => void, signal: AbortSignal) {
+  async run(id: string, file: Blob, options: Options, report: (status: string) => void, signal: AbortSignal, scene = false) {
     if (signal.aborted) throw signal.reason
     try {
-      if (this.previous?.id !== id) {
-        this.previous = undefined
-        this.previous = { id, ...await this.prepare(file, report, signal) }
-      }
-      const { source, painting, face } = this.previous
+      const cached = this.previous
+      this.previous = undefined
+      const prepared = cached?.id === id && cached.scene === scene ? cached :
+        { id, ...await this.prepare(file, report, signal, scene) }
+      if (prepared.reusable) this.previous = prepared
+      const { source, painting, face, mode } = prepared
       report('绘制插画')
+      await new Promise(resolve => setTimeout(resolve, 0))
+      if (signal.aborted) throw signal.reason
       const card = canvas(size)
-      illustrate(card, source, painting, options, face)
-      return await new Promise<Blob>((resolve, reject) => {
+      card.putImageData(illustrate(source, painting, options, face), 0, 0)
+      const artwork = await new Promise<Blob>((resolve, reject) => {
         card.canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('图片导出失败，请重试。')), 'image/png')
       })
+      card.canvas.width = 0
+      return { artwork, mode }
     } catch (error) {
-      if (signal.aborted || error instanceof BrowserUnavailable) this.close()
+      if (signal.aborted) this.close()
       throw error
     }
   }
