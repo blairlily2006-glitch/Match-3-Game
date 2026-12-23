@@ -60,9 +60,9 @@ function portrait(layer: ImageData, face: Portrait, strength: number) {
     const eye = clamp(1 - eyeX * eyeX * 4.5 - v * v * 8)
     const cheek = clamp(1 - (Math.abs(u) - .62) ** 2 * 5 - (v - ny) ** 2 * 13)
     const small = clamp(1 - (u - nx) ** 2 * 7 - (v - ny) ** 2 * 10) ** 2
-    const lowerFace = clamp(1 - (u - nx) ** 2 * 2.6 - (v - my) ** 2 * 14)
-    u += ((.54 * small + .42 * lowerFace) * (u - nx) - .38 * eye * eyeX) * strength
-    v += (.5 * small * (v - ny) - .55 * eye * v) * strength
+    const lowerFace = clamp(1 - (u - nx) ** 2 * 1.2 - (v - my) ** 2 * 6)
+    u += ((.24 * small + .28 * lowerFace) * (u - nx) - .32 * eye * eyeX) * strength
+    v += (.28 * small * (v - ny) - .56 * eye * v) * strength
     const px = cx + u * dx - v * dy, py = cy + u * dy + v * dx
     const ix = Math.floor(px), iy = Math.floor(py)
     if (ix < 0 || ix >= size - 1 || iy < 0 || iy >= size - 1) continue
@@ -75,8 +75,8 @@ function portrait(layer: ImageData, face: Portrait, strength: number) {
     // Flatten cast shadows most around the nose, keeping the photographed
     // hairline, brows, frames and lips darker than the surrounding skin.
     const oval = clamp((1 - u * u * .86 - (v - .15) ** 2 * .83) * 3)
-    const shadow = clamp(1 - (u - nx) ** 2 * 7 - (v - ny) ** 2 * 15)
-    const skin = strength * oval * clamp((out[i]! - 59 + 75 * shadow) / 112) * (1 - eye)
+    const shadow = clamp(1 - (u - nx) ** 2 * 4 - (v - ny) ** 2 * 10)
+    const skin = strength * oval * clamp((out[i]! - 59 + 138 * shadow) / 112) * (1 - eye)
     const blush = strength * cheek * clamp((out[i]! - 80) / 140)
     out[i] = mix(out[i]!, 255, skin * (.68 + shadow * .55)) + blush * 35
     out[i + 1] = mix(out[i + 1]!, 229, skin * (.53 + shadow * .55)) - blush * 36
@@ -101,7 +101,8 @@ function colors(source: ImageData, painting: ImageData, options: Options, face?:
       const x = j % size, y = Math.floor(j / size)
       const eyeDistance = Math.min((x - face.left.x) ** 2 + (y - face.left.y) ** 2,
         (x - face.right.x) ** 2 + (y - face.right.y) ** 2)
-      blend = .4 + .59 * clamp(eyeDistance / (face.width * .14) ** 2)
+      const mouthDistance = (x - face.mouth.x) ** 2 + (y - face.mouth.y) ** 2 * 3
+      blend = .1 + .89 * clamp(Math.min(eyeDistance, mouthDistance) / (face.width * .22) ** 2)
     }
     luma[j] = mix(base, painted, strength * blend)
   }
