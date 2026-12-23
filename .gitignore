@@ -1,5 +1,6 @@
 node_modules/
 dist/
+models/packed/
 .tools/
 治愈系动画/
 .env*

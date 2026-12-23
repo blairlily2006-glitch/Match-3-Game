@@ -60,6 +60,10 @@ export function CreateDeckPage() {
     return () => { active.current = false; task.current?.abort(); engine.close() }
   }, [engine])
 
+  useEffect(() => {
+    if (browser && !connection.invite && !library && navigator.onLine) engine.warmup()
+  }, [browser, engine, library, code])
+
   async function pairComputer() {
     if (busy) return
     setConnecting(true)
@@ -315,7 +319,7 @@ export function CreateDeckPage() {
 
       <section className="dream-settings">
         {local === undefined ? <p>正在准备 AI…</p> : <>
-          {browser && <p>设备端 AI · 首次重绘加载约 28 MB，照片不上传。</p>}
+          {browser && <p>设备端 AI · 首次加载约 8 MB，照片不上传。</p>}
           {local && <p>本机 AI · 首次下载约 3.2 GB，之后可离线重绘。照片不离开电脑。</p>}
           <div className="dream-controls">{controls.filter(key => !browser || key !== 'steps').map(key => {
             const { min, max, unit } = healing.parameters[key]

@@ -9,7 +9,7 @@ test('browser AI runs both models without a code, a PC or photo uploads', async 
   const unexpected: string[] = []
   page.on('request', req => {
     if (!/^https?:/.test(req.url())) return
-    requests.push(new URL(req.url()).pathname)
+    if (req.resourceType() === 'fetch') requests.push(new URL(req.url()).pathname)
     if (req.method() !== 'GET' || new URL(req.url()).origin !== info.project.use.baseURL) unexpected.push(req.url())
   })
   await page.route('**/__local/healing', route => route.fulfill({ json: { supported: false } }))
@@ -19,14 +19,17 @@ test('browser AI runs both models without a code, a PC or photo uploads', async 
   const jpeg = await sharp('public/heart.webp').resize(640, 480, { fit: 'contain', background: 'white' })
     .flatten({ background: 'white' }).jpeg().toBuffer()
   await page.locator('input[capture]').setInputFiles({ name: 'heart.jpg', mimeType: 'image/jpeg', buffer: jpeg })
-  expect(requests.filter(path => /\.(wasm|onnx)$/.test(path))).toEqual([])
+  await expect.poll(() => requests.filter(path => path.endsWith('.bin')).length).toBe(2)
+  expect(requests).toContain('/models/packed/runtime.bin')
+  expect(requests).toContain('/models/packed/facepaint.bin')
   await page.getByText('开始重绘').click()
   await page.getByText('取消任务').click()
   await expect(page.locator('.photo-preview.ready')).toHaveCount(1)
   await page.getByText('开始重绘').click()
   await expect(page.locator('.photo-preview.done, .photo-error')).toBeVisible({ timeout: 60000 })
   await expect(page.locator('.photo-error')).toHaveCount(0)
-  expect(requests).toEqual(expect.arrayContaining(['/models/u2netp.onnx', '/models/facepaint.onnx']))
+  expect(requests).toContain('/models/packed/u2netp.bin')
+  expect(requests.filter(path => /\.(wasm|onnx)$/.test(path))).toEqual([])
   const download = page.waitForEvent('download')
   await page.getByRole('button', { name: /下载 heart/ }).click()
   const png = await readFile(await (await download).path())
@@ -56,7 +59,7 @@ test('transparent PNG retains its cutout without loading the segmentation model'
   test.setTimeout(60000)
   const masks: string[] = []
   await page.route('**/__local/healing', route => route.fulfill({ json: { supported: false } }))
-  await page.route('**/u2netp.onnx', route => { masks.push(route.request().url()); return route.abort() })
+  await page.route('**/u2netp.bin', route => { masks.push(route.request().url()); return route.abort() })
   await page.goto('/create')
   await expect(page.getByText(/设备端 AI/)).toBeVisible()
   const buffer = await sharp('public/heart.webp').ensureAlpha().png().toBuffer()
@@ -68,7 +71,7 @@ test('transparent PNG retains its cutout without loading the segmentation model'
 
 test('failed model load preserves drafts and permits importing originals', async ({ page }) => {
   await page.route('**/__local/healing', route => route.fulfill({ json: { supported: false } }))
-  await page.route('**/*.onnx', route => route.abort())
+  await page.route('**/facepaint.bin', route => route.abort())
   await page.goto('/create')
   await expect(page.getByText(/设备端 AI/)).toBeVisible()
   await page.locator('input[capture]').setInputFiles(Array(12).fill('public/heart.webp'))

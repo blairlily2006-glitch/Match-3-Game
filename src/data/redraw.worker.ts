@@ -1,26 +1,48 @@
 import { env, InferenceSession, Tensor } from 'onnxruntime-web/wasm'
-import wasm from 'onnxruntime-web/ort-wasm-simd-threaded.wasm?url'
+import runtime from '../../models/packed/runtime.bin?url'
+import facepaint from '../../models/packed/facepaint.bin?url'
+import u2netp from '../../models/packed/u2netp.bin?url'
+import { maskSize, paintSize } from './redrawSizes'
 import type { RedrawEvent, RedrawRequest } from './browserRedraw'
 import type { Options } from './healingAnime'
 
 env.wasm.numThreads = 1
-env.wasm.wasmPaths = { wasm }
 const size = 512
-const maskSize = 320
-const models = new Map<string, InferenceSession>()
 const send = (event: RedrawEvent) => postMessage(event)
 class PhotoError extends Error {}
 
+async function unpack(url: string) {
+  const response = await fetch(url, {
+    signal: AbortSignal.timeout(30000), cache: import.meta.env.PROD ? 'force-cache' : 'default',
+  })
+  if (!response.ok || !response.body) throw new Error(`AI resource: ${response.status}`)
+  return new Response(response.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
+}
+
+let ready: Promise<void> | undefined
+const models = new Map<string, Promise<InferenceSession>>()
+function load(url: string) {
+  const existing = models.get(url)
+  if (existing) return existing
+  ready ??= unpack(runtime).then(bytes => { env.wasm.wasmBinary = bytes })
+    .catch(error => { ready = undefined; throw error })
+  const session = Promise.all([unpack(url), ready]).then(async ([bytes]) => {
+    const model = await InferenceSession.create(bytes, { executionProviders: ['wasm'] })
+    env.wasm.wasmBinary = undefined
+    return model
+  })
+  models.set(url, session)
+  session.catch(() => models.delete(url))
+  return session
+}
+
+// Start the common downloads while the visitor is choosing a photo.
+void load(facepaint)
+
 async function infer(model: 'u2netp' | 'facepaint', frame: ImageData) {
   const segment = model === 'u2netp'
-  let session = models.get(model)
-  if (!session) {
-    send({ status: segment ? '加载 AI 抠图模型' : '加载 AI 重绘模型' })
-    const response = await fetch(`${import.meta.env.BASE_URL}models/${model}.onnx`, { signal: AbortSignal.timeout(120000) })
-    if (!response.ok) throw new Error(`Model download: ${response.status}`)
-    session = await InferenceSession.create(await response.arrayBuffer(), { executionProviders: ['wasm'] })
-    models.set(model, session)
-  }
+  send({ status: segment ? '加载 AI 抠图模型' : '加载 AI 重绘模型' })
+  const session = await load(segment ? u2netp : facepaint)
   send({ status: segment ? 'AI 分离主体' : 'AI 动画重绘' })
   const { data, width, height } = frame
   const count = width * height
@@ -71,8 +93,9 @@ async function removeBackground(source: OffscreenCanvasRenderingContext2D) {
 }
 
 async function prepare(file: Blob) {
+  if (file.type === 'image/jpeg') void load(u2netp)
   const image = await createImageBitmap(file).catch(() => { throw new PhotoError('图片无法读取，请更换照片。') })
-  const scale = 768 / Math.max(image.width, image.height)
+  const scale = size / Math.max(image.width, image.height)
   const width = Math.max(1, Math.round(image.width * scale))
   const height = Math.max(1, Math.round(image.height * scale))
   const source = surface(width, height)
@@ -105,7 +128,22 @@ async function prepare(file: Blob) {
   return card
 }
 
-function finish(frame: ImageData, painting: Float32Array, options: Options) {
+async function paint(card: OffscreenCanvasRenderingContext2D) {
+  const input = surface(paintSize, paintSize)
+  input.drawImage(card.canvas, 0, 0, paintSize, paintSize)
+  const frame = input.getImageData(0, 0, paintSize, paintSize)
+  const rgb = await infer('facepaint', frame)
+  const pixels = paintSize * paintSize
+  for (let i = 0; i < pixels; i++) {
+    for (let c = 0; c < 3; c++) frame.data[4 * i + c] = (rgb[c * pixels + i]! + 1) * 127.5
+    frame.data[4 * i + 3] = 255
+  }
+  input.putImageData(frame, 0, 0)
+  card.drawImage(input.canvas, 0, 0, size, size)
+  return card.getImageData(0, 0, size, size).data
+}
+
+function finish(frame: ImageData, painting: Uint8ClampedArray, options: Options) {
   const crayon = options.finish === '蜡笔绘本'
   const { data } = frame
   const count = size * size
@@ -113,12 +151,13 @@ function finish(frame: ImageData, painting: Float32Array, options: Options) {
     if (!data[i * 4 + 3]) continue
     const grain = crayon ? (Math.random() + Math.random() - 1) * 24 : 0
     for (let c = 0; c < 3; c++) {
-      const p = c * count + i
-      const color = (painting[p]! + 1) * 127.5
-      const edge = Math.abs(painting[p - 1]! - painting[p + 1]!) + Math.abs(painting[p - size]! - painting[p + size]!)
+      const p = i * 4 + c
+      const color = painting[p]!
+      const edge = (Math.abs(painting[p - 4]! - painting[p + 4]!) +
+        Math.abs(painting[p - size * 4]! - painting[p + size * 4]!)) / 127.5
       const shade = crayon ? color * .89 + 28 - c * 4 + grain : color * .35 + Math.round(color / 24) * 15.6
-      const original = data[i * 4 + c]!
-      data[i * 4 + c] = original + (shade - original) * options.strength / 100 - Math.min(1, edge) * options.structure * .35
+      const original = data[p]!
+      data[p] = original + (shade - original) * options.strength / 100 - Math.min(1, edge) * options.structure * .35
     }
   }
 }
@@ -127,7 +166,7 @@ self.onmessage = async ({ data: { file, options } }: MessageEvent<RedrawRequest>
   try {
     const card = await prepare(file)
     const frame = card.getImageData(0, 0, size, size)
-    const painting = await infer('facepaint', frame)
+    const painting = await paint(card)
     finish(frame, painting, options)
     card.putImageData(frame, 0, 0)
     send({ png: await card.canvas.convertToBlob({ type: 'image/png' }) })

@@ -8,6 +8,22 @@ export class BrowserUnavailable extends Error {}
 export class BrowserRedraw {
   private worker?: Worker
 
+  private start() {
+    if (!window.Worker || !window.WebAssembly || !window.OffscreenCanvas || !window.createImageBitmap || !window.DecompressionStream) {
+      throw new BrowserUnavailable('浏览器不支持设备端 AI，请更新浏览器或导入原图。')
+    }
+    return this.worker ??= new Worker(new URL('./redraw.worker.ts', import.meta.url), { type: 'module' })
+  }
+
+  warmup() {
+    if (this.worker) return
+    try {
+      this.start().onerror = () => this.close()
+    } catch {
+      // Optional preloading must not block importing originals.
+    }
+  }
+
   close() {
     this.worker?.terminate()
     this.worker = undefined
@@ -15,10 +31,7 @@ export class BrowserRedraw {
 
   async run(file: Blob, options: Options, report: (status: string) => void, signal: AbortSignal) {
     signal.throwIfAborted()
-    if (!window.Worker || !window.WebAssembly || !window.OffscreenCanvas || !window.createImageBitmap) {
-      throw new BrowserUnavailable('浏览器不支持设备端 AI，请更新浏览器或导入原图。')
-    }
-    const worker = this.worker ??= new Worker(new URL('./redraw.worker.ts', import.meta.url), { type: 'module' })
+    const worker = this.start()
     let cancel: () => void
     try {
       return await new Promise<Blob>((resolve, reject) => {
