@@ -4,7 +4,7 @@ import scalar from '../../models/packed/scalar.bin?url'
 import facepaint from '../../models/packed/facepaint.bin?url'
 import u2netp from '../../models/packed/u2netp.bin?url'
 import yunet from '../../models/packed/yunet.bin?url'
-import { maskSize, paintSize, faceSize } from './redrawSizes'
+import { maskSize, paintSize, faceSize, simdProbe } from './redrawSizes'
 import { locateFace, illustrate, type Portrait } from './illustrate'
 
 const resources = { runtime, facepaint, u2netp, yunet }
@@ -18,7 +18,10 @@ const names = { u2netp: '抠图', facepaint: '动画', yunet: '人像' }
 const size = 512
 
 declare global {
-  interface Window { redrawPreload?: Worker }
+  interface Window {
+    redrawPreload?: Worker
+    redrawDownloads?: Partial<Record<Resource, { controller: AbortController; response: Promise<Response | undefined> }>>
+  }
 }
 
 function canvas(width: number, height = width) {
@@ -125,11 +128,6 @@ function trimMask(frame: ImageData) {
   }
 }
 
-// Validate a tiny i8x16.splat module before selecting the wasm binary.
-function supportsSimd() {
-  return WebAssembly.validate(new Uint8Array([0,97,115,109,1,0,0,0,1,5,1,96,0,1,123,3,2,1,0,10,8,1,6,0,65,0,253,15,11]))
-}
-
 // One worker per creation page. The page awaits each image before sending the next.
 export class BrowserRedraw {
   private worker?: Worker
@@ -145,22 +143,24 @@ export class BrowserRedraw {
       worker.onerror = () => this.close()
       this.downloads = new AbortController()
       for (const key of Object.keys(resources) as Resource[]) void this.download(worker, key, this.downloads.signal)
+      delete window.redrawDownloads
     }
     return this.worker
   }
 
   private async download(worker: Worker, resource: Resource, signal: AbortSignal) {
-    const url = resource === 'runtime' && !supportsSimd() ? scalar : resources[resource]
+    const url = resource === 'runtime' && !WebAssembly.validate(new Uint8Array(simdProbe)) ? scalar : resources[resource]
     for (let attempt = 0; attempt < 2 && !signal.aborted; attempt++) {
-      const controller = new AbortController()
+      const pending = attempt === 0 ? window.redrawDownloads?.[resource] : undefined
+      const controller = pending?.controller ?? new AbortController()
       const stop = () => controller.abort()
       signal.addEventListener('abort', stop)
       const timer = setTimeout(stop, 60000)
       try {
-        const response = await fetch(url, {
+        const response = await (pending?.response ?? fetch(url, {
           signal: controller.signal, cache: attempt ? 'reload' : import.meta.env.PROD ? 'force-cache' : 'default',
-        })
-        if (!response.ok) throw new Error(`AI resource: ${response.status}`)
+        }))
+        if (!response?.ok) throw new Error(`AI resource: ${response?.status}`)
         const bytes = await response.arrayBuffer()
         if (new DataView(bytes).getUint16(0) !== 0x1f8b) throw new Error('Invalid model download')
         if (worker === this.worker) worker.postMessage({ resource, bytes } satisfies RedrawRequest, [bytes])
