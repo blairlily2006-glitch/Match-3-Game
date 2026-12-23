@@ -1,48 +1,34 @@
-import { env, InferenceSession, Tensor } from 'onnxruntime-web/wasm'
-import runtime from '../../models/packed/runtime.bin?url'
-import facepaint from '../../models/packed/facepaint.bin?url'
-import u2netp from '../../models/packed/u2netp.bin?url'
+import { compileModel, initialize } from './redrawInference'
 import { maskSize, paintSize } from './redrawSizes'
-import type { RedrawEvent, RedrawRequest } from './browserRedraw'
+import type { RedrawEvent, RedrawRequest, Resource } from './browserRedraw'
 import type { Options } from './healingAnime'
 
-env.wasm.numThreads = 1
 const size = 512
 const send = (event: RedrawEvent) => postMessage(event)
 class PhotoError extends Error {}
 
-async function unpack(url: string) {
-  const response = await fetch(url, {
-    signal: AbortSignal.timeout(30000), cache: import.meta.env.PROD ? 'force-cache' : 'default',
+// The page downloads in parallel with worker startup. Each stage can start
+// as soon as its own weights arrive, regardless of the order of delivery.
+const receive = new Map<Resource, (bytes?: ArrayBuffer) => void>()
+function unpack(resource: Resource) {
+  return new Promise<ArrayBuffer | undefined>(resolve => receive.set(resource, resolve)).then(bytes => {
+    if (!bytes) throw new Error(`Failed to load ${resource}`)
+    return new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
   })
-  if (!response.ok || !response.body) throw new Error(`AI resource: ${response.status}`)
-  return new Response(response.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
 }
 
-let ready: Promise<void> | undefined
-const models = new Map<string, Promise<InferenceSession>>()
-function load(url: string) {
-  const existing = models.get(url)
-  if (existing) return existing
-  ready ??= unpack(runtime).then(bytes => { env.wasm.wasmBinary = bytes })
-    .catch(error => { ready = undefined; throw error })
-  const session = Promise.all([unpack(url), ready]).then(async ([bytes]) => {
-    const model = await InferenceSession.create(bytes, { executionProviders: ['wasm'] })
-    env.wasm.wasmBinary = undefined
-    return model
-  })
-  models.set(url, session)
-  session.catch(() => models.delete(url))
-  return session
+const ready = unpack('runtime').then(initialize)
+function load(resource: Resource) {
+  return Promise.all([unpack(resource), ready]).then(([bytes]) => compileModel(bytes))
+    .catch(error => { console.error(error); return undefined })
 }
-
-// Start the common downloads while the visitor is choosing a photo.
-void load(facepaint)
+const models = { u2netp: load('u2netp'), facepaint: load('facepaint') }
 
 async function infer(model: 'u2netp' | 'facepaint', frame: ImageData) {
   const segment = model === 'u2netp'
   send({ status: segment ? '加载 AI 抠图模型' : '加载 AI 重绘模型' })
-  const session = await load(segment ? u2netp : facepaint)
+  const session = await models[model]
+  if (!session) throw new Error(`Cannot initialize ${model}`)
   send({ status: segment ? 'AI 分离主体' : 'AI 动画重绘' })
   const { data, width, height } = frame
   const count = width * height
@@ -53,16 +39,13 @@ async function infer(model: 'u2netp' | 'facepaint', frame: ImageData) {
   if (segment) {
     for (let i = 0; i < data.length; i += 4) peak = Math.max(peak, data[i]!, data[i + 1]!, data[i + 2]!)
   }
-  // Both models use planar RGB. Composite transparent pixels onto white for the generator only.
+  // Both models use interleaved RGB. Composite transparent pixels onto white.
   for (let c = 0; c < 3; c++) for (let i = 0; i < count; i++) {
     const alpha = data[i * 4 + 3]! / 255
     const value = data[i * 4 + c]! * alpha + 255 * (1 - alpha)
-    rgb[count * c + i] = (value / peak - mean[c]!) / std[c]!
+    rgb[i * 3 + c] = (value / peak - mean[c]!) / std[c]!
   }
-  const input = new Tensor('float32', rgb, [1, 3, height, width])
-  const output = session.outputNames[0]!
-  const results = await session.run({ [session.inputNames[0]!]: input }, [output])
-  return results[output]!.data as Float32Array
+  return session(rgb, width)
 }
 
 function surface(width: number, height: number) {
@@ -93,7 +76,6 @@ async function removeBackground(source: OffscreenCanvasRenderingContext2D) {
 }
 
 async function prepare(file: Blob) {
-  if (file.type === 'image/jpeg') void load(u2netp)
   const image = await createImageBitmap(file).catch(() => { throw new PhotoError('图片无法读取，请更换照片。') })
   const scale = size / Math.max(image.width, image.height)
   const width = Math.max(1, Math.round(image.width * scale))
@@ -135,7 +117,7 @@ async function paint(card: OffscreenCanvasRenderingContext2D) {
   const rgb = await infer('facepaint', frame)
   const pixels = paintSize * paintSize
   for (let i = 0; i < pixels; i++) {
-    for (let c = 0; c < 3; c++) frame.data[4 * i + c] = (rgb[c * pixels + i]! + 1) * 127.5
+    for (let c = 0; c < 3; c++) frame.data[4 * i + c] = (rgb[3 * i + c]! + 1) * 127.5
     frame.data[4 * i + 3] = 255
   }
   input.putImageData(frame, 0, 0)
@@ -162,12 +144,25 @@ function finish(frame: ImageData, painting: Uint8ClampedArray, options: Options)
   }
 }
 
-self.onmessage = async ({ data: { file, options } }: MessageEvent<RedrawRequest>) => {
+// Keep at most one card: finish controls do not change either neural network.
+let previous: { id: string; source: ImageData; painting: Uint8ClampedArray } | undefined
+self.onmessage = async ({ data }: MessageEvent<RedrawRequest>) => {
+  if ('resource' in data) {
+    receive.get(data.resource)?.(data.bytes)
+    receive.delete(data.resource)
+    return
+  }
+  const { id, file, options } = data
   try {
-    const card = await prepare(file)
-    const frame = card.getImageData(0, 0, size, size)
-    const painting = await paint(card)
-    finish(frame, painting, options)
+    if (previous?.id !== id) {
+      previous = undefined
+      const input = await prepare(file)
+      const source = input.getImageData(0, 0, size, size)
+      previous = { id, source, painting: await paint(input) }
+    }
+    const card = surface(size, size)
+    const frame = new ImageData(previous.source.data.slice(), size, size)
+    finish(frame, previous.painting, options)
     card.putImageData(frame, 0, 0)
     send({ png: await card.canvas.convertToBlob({ type: 'image/png' }) })
   } catch (error) {

@@ -104,7 +104,7 @@ export function CreateDeckPage() {
       patchPhoto(photo.id, { state: 'working', error: undefined })
       try {
         const artwork = browser
-          ? await engine.run(photo.file, options, report, signal)
+          ? await engine.run(photo.id, photo.file, options, report, signal)
           : await redrawPhoto(photo.file, photo.subject, options, report, signal, paired)
         signal.throwIfAborted()
         patchPhoto(photo.id, { state: 'done', artwork, style: healing.skillId, materialId: undefined })
@@ -319,7 +319,7 @@ export function CreateDeckPage() {
 
       <section className="dream-settings">
         {local === undefined ? <p>正在准备 AI…</p> : <>
-          {browser && <p>设备端 AI · 首次加载约 8 MB，照片不上传。</p>}
+          {browser && <p>设备端 AI · 首次加载约 4 MB，照片不上传。</p>}
           {local && <p>本机 AI · 首次下载约 3.2 GB，之后可离线重绘。照片不离开电脑。</p>}
           <div className="dream-controls">{controls.filter(key => !browser || key !== 'steps').map(key => {
             const { min, max, unit } = healing.parameters[key]

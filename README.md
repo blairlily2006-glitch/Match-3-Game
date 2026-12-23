@@ -25,15 +25,15 @@ Your Photos. Your Little Games.
 
 直接打开[创建页](https://blairlily2006-glitch.github.io/Match-3-Game/#/create)，选择笔触和照片，点「开始重绘」。也可拖入照片自动重绘。无需邀请码，不用启动 Windows 程序，分享者的电脑可以关机。照片在访问者自己的手机或电脑浏览器内处理，不上传。
 
-创建页会提前并行加载压缩的重绘模型和运行时，普通照片再加载抠图模型，共约 8 MB。请使用支持 WebAssembly SIMD、模块 Worker、DecompressionStream 和 OffscreenCanvas 的浏览器，处理时保持该页面打开。首次耗时受网速和设备性能影响；同一创建页复用模型，后续访问可复用浏览器缓存。加载失败时可以重试或点「使用原图」。
+创建页会提前并行加载压缩的抠图、重绘模型和运行时，共约 4 MB。请使用支持 WebAssembly SIMD、模块 Worker、DecompressionStream 和 OffscreenCanvas 的浏览器，处理时保持该页面打开。首次耗时受网速和设备性能影响；同一创建页复用模型，最近一张照片调整笔触、强度或轮廓时还会复用推理结果。后续访问可复用浏览器缓存。加载失败时可以重试或点「使用原图」。
 
-原始权重放在 `models/`，不随网站发布。Vite 启动或构建时，`server/packModels.ts` 将卷积权重按输出通道量化（抠图 12 位，重绘 8 位），调整模型输入尺寸并用 gzip 压缩模型和运行时。浏览器以 160 像素抠图、192 像素重绘，结合原图合成为 512 × 512 的透明 PNG。更小的推理尺寸可能损失细节。
+原始权重放在 `models/`，不随网站发布。Vite 启动或构建时，`server/packModels.ts` 将这两份固定 ONNX 图转成专用算子序列，按输出通道量化卷积权重（抠图 12 位，重绘 8 位），用 gzip 压缩模型和运行时。浏览器以 160 像素抠图、重绘，结合原图合成为 512 × 512 的透明 PNG。更小的推理尺寸可能损失细节。
 
 在线版用 U²-NetP 分离主体，已有透明背景时保留原抠图；再用 FacePortrait V2 做动画风格迁移，按笔触、重绘强度和轮廓增强合成。与 Windows 扩散版的效果不同，复杂轮廓和非人像细节可能不准确。模型及运行时来源如下，上游许可文件见 [public/models](public/models)，再分发或商用前请核对相应权重的授权。
 
 - [U²-Net](https://github.com/xuebinqin/U-2-Net) 的 [rembg U²-NetP ONNX 版](https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx)。
 - [FacePortrait V2](https://github.com/bryandlee/animegan2-pytorch) 的 [512 像素 ONNX 转换版](https://github.com/Kazuhito00/AnimeGANv2-ONNX-Sample/blob/1597c3ad45b2db87e1ac4944ee62cfdb30d0670d/model/face_paint_512_v2_0.onnx)。
-- [ONNX Runtime Web](https://github.com/microsoft/onnxruntime)，使用单线程 WebAssembly 后端。
+- 构建时通过 [ONNX Runtime Web](https://github.com/microsoft/onnxruntime) 解析模型。浏览器使用 [TensorFlow.js](https://github.com/tensorflow/tfjs)（Apache 2.0）的单线程 WebAssembly SIMD 后端。
 
 ### Windows 本机版
 

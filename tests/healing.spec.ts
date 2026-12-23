@@ -19,7 +19,7 @@ test('browser AI runs both models without a code, a PC or photo uploads', async 
   const jpeg = await sharp('public/heart.webp').resize(640, 480, { fit: 'contain', background: 'white' })
     .flatten({ background: 'white' }).jpeg().toBuffer()
   await page.locator('input[capture]').setInputFiles({ name: 'heart.jpg', mimeType: 'image/jpeg', buffer: jpeg })
-  await expect.poll(() => requests.filter(path => path.endsWith('.bin')).length).toBe(2)
+  await expect.poll(() => requests.filter(path => path.endsWith('.bin')).length).toBe(3)
   expect(requests).toContain('/models/packed/runtime.bin')
   expect(requests).toContain('/models/packed/facepaint.bin')
   await page.getByText('开始重绘').click()
@@ -51,10 +51,21 @@ test('browser AI runs both models without a code, a PC or photo uploads', async 
   const flat = await sharp(await (await second).path()).raw().toBuffer()
   const crayon = await sharp(png).raw().toBuffer()
   expect(flat.filter((v, i) => Math.abs(v - crayon[i]!) > 5).length).toBeGreaterThan(5000)
+  const other = await sharp({ create: { width: 240, height: 120, channels: 4, background: 'red' } })
+    .extend({ top: 60, bottom: 60, background: 'transparent' }).png().toBuffer()
+  await page.locator('input[capture]').setInputFiles({ name: 'other.png', mimeType: 'image/png', buffer: other })
+  await page.getByText('开始重绘').click()
+  await expect(page.locator('.photo-preview.done')).toHaveCount(2, { timeout: 45000 })
+  const third = page.waitForEvent('download')
+  await page.getByRole('button', { name: /下载 other/ }).click()
+  const otherAlpha = await sharp(await (await third).path()).extractChannel('alpha').raw().toBuffer()
+  expect(otherAlpha.equals(alpha)).toBe(false)
+  expect(otherAlpha[256 * 512 + 256]).toBe(255)
+  expect(otherAlpha[100 * 512 + 256]).toBe(0)
   expect(unexpected).toEqual([])
 })
 
-test('transparent PNG retains its cutout without loading the segmentation model', async ({ page }, info) => {
+test('transparent PNG retains its cutout even if segmentation is unavailable', async ({ page }, info) => {
   test.skip(info.project.name !== 'desktop')
   test.setTimeout(60000)
   const masks: string[] = []
@@ -66,7 +77,7 @@ test('transparent PNG retains its cutout without loading the segmentation model'
   await page.locator('input[type=file]').first().setInputFiles({ name: 'heart.png', mimeType: 'image/png', buffer })
   await page.getByText('开始重绘').click()
   await expect(page.locator('.photo-preview.done')).toBeVisible({ timeout: 45000 })
-  expect(masks).toEqual([])
+  expect(masks).toHaveLength(1)
 })
 
 test('failed model load preserves drafts and permits importing originals', async ({ page }) => {

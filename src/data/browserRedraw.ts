@@ -1,18 +1,45 @@
 import type { Options } from './healingAnime'
+import runtime from '../../models/packed/runtime.bin?url'
+import facepaint from '../../models/packed/facepaint.bin?url'
+import u2netp from '../../models/packed/u2netp.bin?url'
 
-export type RedrawRequest = { file: Blob; options: Options }
+const resources = { runtime, facepaint, u2netp }
+export type Resource = keyof typeof resources
+export type RedrawRequest = { id: string; file: Blob; options: Options } | { resource: Resource; bytes?: ArrayBuffer }
 export type RedrawEvent = { status: string } | { png: Blob } | { error: string; fatal: boolean }
 export class BrowserUnavailable extends Error {}
 
 // One worker per creation page. The page awaits each image before sending the next.
 export class BrowserRedraw {
   private worker?: Worker
+  private downloads?: AbortController
 
   private start() {
     if (!window.Worker || !window.WebAssembly || !window.OffscreenCanvas || !window.createImageBitmap || !window.DecompressionStream) {
       throw new BrowserUnavailable('浏览器不支持设备端 AI，请更新浏览器或导入原图。')
     }
-    return this.worker ??= new Worker(new URL('./redraw.worker.ts', import.meta.url), { type: 'module' })
+    if (!this.worker) {
+      const worker = this.worker = new Worker(new URL('./redraw.worker.ts', import.meta.url), { type: 'module' })
+      const controller = this.downloads = new AbortController()
+      const timer = setTimeout(() => controller.abort(), 30000)
+      const keys = Object.keys(resources) as Resource[]
+      void Promise.all(keys.map(key => this.download(worker, key, controller.signal)))
+        .finally(() => clearTimeout(timer))
+    }
+    return this.worker
+  }
+
+  private async download(worker: Worker, resource: Resource, signal: AbortSignal) {
+    try {
+      const response = await fetch(resources[resource], {
+        signal, cache: import.meta.env.PROD ? 'force-cache' : 'default',
+      })
+      if (!response.ok) throw new Error(`AI resource: ${response.status}`)
+      const bytes = await response.arrayBuffer()
+      if (worker === this.worker) worker.postMessage({ resource, bytes } satisfies RedrawRequest, [bytes])
+    } catch {
+      if (worker === this.worker) worker.postMessage({ resource } satisfies RedrawRequest)
+    }
   }
 
   warmup() {
@@ -25,11 +52,13 @@ export class BrowserRedraw {
   }
 
   close() {
+    this.downloads?.abort()
+    this.downloads = undefined
     this.worker?.terminate()
     this.worker = undefined
   }
 
-  async run(file: Blob, options: Options, report: (status: string) => void, signal: AbortSignal) {
+  async run(id: string, file: Blob, options: Options, report: (status: string) => void, signal: AbortSignal) {
     signal.throwIfAborted()
     const worker = this.start()
     let cancel: () => void
@@ -46,7 +75,7 @@ export class BrowserRedraw {
           else if ('png' in data) resolve(data.png)
           else reject(data.fatal ? new BrowserUnavailable(data.error) : new Error(data.error))
         }
-        worker.postMessage({ file, options } satisfies RedrawRequest)
+        worker.postMessage({ id, file, options } satisfies RedrawRequest)
       })
     } catch (error) {
       if (error instanceof BrowserUnavailable) this.close()
