@@ -1,13 +1,11 @@
 import { create } from 'zustand'
-import { openMomoDB } from '../data/database'
+import { dbPromise as db } from '../data/database'
 import type { Preferences } from '../domain/models'
 
 type PreferencesState = Preferences & {
   storage: 'loading' | 'ready' | 'unavailable'
   update: (patch: Partial<Preferences>) => void
 }
-
-const db = openMomoDB()
 
 export const usePreferences = create<PreferencesState>((set, get) => ({
   sound: true,

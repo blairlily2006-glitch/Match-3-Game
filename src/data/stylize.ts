@@ -1,7 +1,7 @@
-import type { CardStyle } from '../domain/models'
 import { stylizePixels } from './sticker'
+import { doodleSkill } from './doodle'
 
-export const autoCardStyle: CardStyle = 'sticker'
+export const autoCardStyle = 'sticker'
 export const autoCardStyleName = '泡泡手绘'
 const workSize = 448
 const cardSize = 512
@@ -53,11 +53,9 @@ function outline(layer: CanvasRenderingContext2D, art: HTMLCanvasElement, radius
   layer.globalCompositeOperation = 'source-over'
 }
 
-export async function stylizePhoto(file: File): Promise<Blob> {
-  const work = await readPhoto(file)
+function drawSticker(work: CanvasRenderingContext2D, card: CanvasRenderingContext2D) {
   const art = surface(cardSize, cardSize)
   const layer = surface(cardSize, cardSize)
-  const card = surface(cardSize, cardSize)
   try {
     const frame = work.getImageData(0, 0, work.canvas.width, work.canvas.height)
     const bounds = stylizePixels(frame)
@@ -78,13 +76,25 @@ export async function stylizePhoto(file: File): Promise<Blob> {
     outline(layer, art.canvas, 6, '#704959')
     card.drawImage(layer.canvas, 0, 0)
     card.drawImage(art.canvas, 0, 0)
+  } finally {
+    for (const context of [art, layer]) context.canvas.width = 0
+  }
+}
+
+export async function stylizePhoto(file: File, style: 'sticker' | 'doodle' = 'sticker'): Promise<Blob> {
+  const work = await readPhoto(file)
+  const card = surface(cardSize, cardSize)
+  try {
+    const doodle = style === doodleSkill.id
+    if (doodle) doodleSkill.render(work, card)
+    else drawSticker(work, card)
     return await new Promise<Blob>((resolve, reject) => {
       card.canvas.toBlob(blob => {
         if (blob) resolve(blob)
         else reject(new Error('卡片导出失败，请重试。'))
-      }, 'image/webp', .94)
+      }, doodle ? 'image/png' : 'image/webp', .94)
     })
   } finally {
-    for (const context of [work, art, layer, card]) context.canvas.width = 0
+    for (const context of [work, card]) context.canvas.width = 0
   }
 }

@@ -20,9 +20,11 @@
     "idb": "^8.0.4",
     "lucide-react": "^1.94.0",
     "motion": "^15.0.3",
+    "onnxruntime-node": "^1.31.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-router-dom": "^7.18.8",
+    "sharp": "^0.35.6",
     "zustand": "^5.1.0"
   },
   "devDependencies": {

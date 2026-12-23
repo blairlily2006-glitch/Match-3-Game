@@ -79,7 +79,7 @@ export function AppShell() {
         </div>
         <header className="topbar">
           <Link className="brand" to="/" aria-label="泡泡玩 BUBBLE PLAY">
-            <img src={`${import.meta.env.BASE_URL}pad.webp`} alt="" />
+            <img src={`${import.meta.env.BASE_URL}emblem.webp`} alt="" />
             <span>泡泡玩 <b>BUBBLE PLAY</b></span>
           </Link>
           <nav aria-label="主导航">

@@ -18,10 +18,7 @@ export function Lobby() {
     <section className="lobby">
       <div className="lobby-main">
         <div className="illustration" aria-hidden="true">
-          <img src={`${base}cards.webp`} className="cards" alt="" />
-          <img src={`${base}star.webp`} className="star" alt="" />
-          <img src={`${base}heart.webp`} className="heart" alt="" />
-          <i className="glint" /><i className="glint" /><i className="glint" /><i className="glint" />
+          <img src={`${base}souvenirs.webp`} className="cards" alt="" />
         </div>
         <div className="lobby-copy">
           <span className="eyebrow">A LITTLE GAME, MADE BY YOU</span>
@@ -59,7 +56,7 @@ export function Lobby() {
 export function Placeholder({ title }: { title?: string }) {
   return (
     <section className="route-state">
-      <img src={`${base}momo.webp`} className="mascot" alt="" />
+      <img src={`${base}emblem.webp`} className="mascot" alt="" />
       <h1>{title ?? '页面不存在'}</h1>
       {title && <p>暂未开放</p>}
       <Link to="/" className="primary"><ArrowLeft />返回大厅</Link>

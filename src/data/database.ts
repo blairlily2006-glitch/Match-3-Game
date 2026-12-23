@@ -1,7 +1,16 @@
 import { openDB, type DBSchema } from 'idb'
-import type { Deck, Game, Level, LevelRecord, Preferences } from '../domain/models'
+import type { Deck, Game, Level, LevelRecord, Preferences, RedrawStyle } from '../domain/models'
+
+export interface Material {
+  id: string
+  file: File
+  artwork: Blob
+  style: RedrawStyle
+  createdAt: number
+}
 
 interface MomoSchema extends DBSchema {
+  materials: { key: string; value: Material }
   decks: { key: string; value: Deck }
   images: { key: string; value: Blob }
   progress: { key: [Game, Level]; value: LevelRecord }
@@ -9,7 +18,7 @@ interface MomoSchema extends DBSchema {
 }
 
 export async function openMomoDB(name = 'momo-play') {
-  return openDB<MomoSchema>(name, 1, {
+  return openDB<MomoSchema>(name, 2, {
     upgrade(db, oldVersion) {
       if (oldVersion < 1) {
         db.createObjectStore('decks', { keyPath: 'id' })
@@ -17,11 +26,28 @@ export async function openMomoDB(name = 'momo-play') {
         db.createObjectStore('progress', { keyPath: ['game', 'level'] })
         db.createObjectStore('settings')
       }
+      if (oldVersion < 2) db.createObjectStore('materials', { keyPath: 'id' })
+    },
+    blocking(_version, _next, event) {
+      (event.target as IDBDatabase).close()
     },
   })
 }
 
-const dbPromise = openMomoDB()
+export const dbPromise = openMomoDB()
+
+export async function listMaterials() {
+  const db = await dbPromise
+  return (await db.getAll('materials')).sort((a, b) => b.createdAt - a.createdAt)
+}
+
+export async function saveMaterial(material: Material) {
+  await (await dbPromise).put('materials', material)
+}
+
+export async function deleteMaterial(id: string) {
+  await (await dbPromise).delete('materials', id)
+}
 
 export async function listDecks() {
   const db = await dbPromise
@@ -65,5 +91,16 @@ export async function listProgress(game: Game) {
 }
 
 export async function saveProgress(record: LevelRecord) {
-  await (await dbPromise).put('progress', record)
+  const db = await dbPromise
+  // Merge in one transaction so simultaneous games cannot overwrite a better run.
+  const tx = db.transaction('progress', 'readwrite')
+  const previous = await tx.store.get([record.game, record.level])
+  const best: LevelRecord = {
+    ...record,
+    stars: previous && previous.stars > record.stars ? previous.stars : record.stars,
+    bestScore: Math.max(previous?.bestScore ?? 0, record.bestScore),
+    bestTimeMs: previous?.bestTimeMs ? Math.min(previous.bestTimeMs, record.bestTimeMs) : record.bestTimeMs,
+  }
+  await Promise.all([tx.store.put(best), tx.done])
+  return best
 }

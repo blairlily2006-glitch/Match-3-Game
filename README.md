@@ -9,30 +9,52 @@ Your Photos. Your Little Games.
 - 响应式大厅、创建页、卡片工坊、卡组详情和游戏流程
 - 支持拖拽、相册、拍照和电脑文件导入
 - 每组支持 6–12 张照片
-- 导入图片后自动生成统一的「泡泡手绘」卡片，不需要选择画风
-- 在浏览器内自动去背景、柔化细节、调整色阶并添加贴纸描边和投影，支持单张失败重试
-- 用 IndexedDB 分别保存原图和贴纸，以及卡组、游戏进度和最佳成绩
+- 「治愈系动画」本机 AI 抠图重绘：蜡笔绘本、复古平涂，两种笔触均导出透明 PNG
+- 支持原图对比、单张重画、下载 PNG 和收藏到个人素材库
+- 用 IndexedDB 保存原图、卡片图、个人素材、卡组、游戏进度和最佳成绩
 - 连连看：相同卡片连接路径最多两个转弯，支持提示、洗牌和倒计时
 - 消消乐：滑动交换相邻卡片，三个及以上相同卡片消除，支持下落、连锁和特殊卡片
-- 两种游戏各有 10 个关卡，首关解锁，通关后解锁下一关
+- 两种游戏各有 15 个关卡，首关解锁，通关后解锁下一关
 - GitHub Pages 自动构建和发布
 
-## 本地运行
+## 治愈系动画
 
-建议使用 Node.js 22 或更高版本。在仓库根目录运行：
+输出为 **512 × 512 的静态透明 PNG**，不是视频。支持 JPG、PNG、WebP，每张最多 25 MB、6400 万像素。建议选择主体清晰、遮挡少的照片。
+
+### Windows 本机版
+
+准备 Windows x64、Node.js 24 x64（含 npm）及支持 Vulkan 的显卡驱动。建议 16 GB 内存、6–8 GB 显存，至少留出 5 GB 磁盘空间。实测为 Windows 11、RTX 4060 Laptop 8 GB、Chromium。
+
+下载并解压整个仓库。以下入口共享依赖和模型，首次运行需联网，请等第一张转换完成后再离线使用。
+
+1. **直接拖图**：把一张或多张照片拖到 `拖图转换-蜡笔绘本.cmd` 或 `拖图转换-复古平涂.cmd` 上。结果保存到原图旁的 `治愈系动画` 文件夹，重名自动编号，不覆盖原图或已有结果。
+2. **本机网站**：双击 `启动本机网站.cmd`，保持窗口开启，访问 `http://127.0.0.1:5173/create`。选择笔触，拖入照片即自动转换。用「选择照片」或「拍一张」导入时可先调整主体和参数，再点「开始重绘」。电脑拍照需允许浏览器使用摄像头，拍照或关闭预览后即释放摄像头。触屏设备使用系统相机入口。
+3. **制作卡组**：单张可对比、重画、下载或收藏。凑齐 6–12 张后保存卡组，进入连连看或消消乐。已保存的旧风格素材和卡组仍可用。
+
+本机进程通过同源环回接口接收照片并执行推理，不使用在线生成服务或 API Key。图片不传给模型下载源，临时文件在任务结束时清理。下载、校验、模型加载和采样状态来自实际任务，网站取消批次时会保留已完成的图片。请勿同时启动多个转换任务。
+
+### 原理与限制
+
+IS-Net 分离主体，保留已有透明抠图；等比裁剪居中后，CLIP 在有限类别中识别主体。DreamShaper 8 使用图生图扩散，ControlNet Canny 引导结构，最后再次分割插画并结合原始轮廓输出透明背景。无法分离主体时会提示换图。多人、细发、细线、透明物件和复杂背景可能出现误抠。扩散会改变脸部、颜色和小细节；识别不准可手动指定主体，相似度不足可降低重绘强度或提高轮廓保留。细节步数是完整采样计划，实际采样步数还取决于重绘强度。
+
+首次重绘从 GitHub 和 Hugging Face 下载约 3.22 GB 到 `%LOCALAPPDATA%\BubblePlay\diffusion-v1`，支持断点续传和 SHA-256 校验。模型不打包进 Git 仓库或网页。固定文件和校验值见 `server/modelCache.ts`。使用及再分发前请核对各项目及权重的授权：
+
+- [IS-Net 通用分割模型](https://github.com/danielgatis/rembg/releases/tag/v0.0.0)，约 179 MB；[DIS 项目](https://github.com/xuebinqin/DIS)。
+- [CLIP ViT-B/32 量化 ONNX](https://huggingface.co/Xenova/clip-vit-base-patch32)，约 154 MB。
+- [DreamShaper 8](https://huggingface.co/Lykon/DreamShaper)，SD 1.5，约 2.13 GB。单文件仓库标记为 `other`，[对应 Diffusers 模型卡](https://huggingface.co/Lykon/dreamshaper-8) 标记为 CreativeML OpenRAIL-M。
+- [ControlNet v1.1 Canny](https://huggingface.co/lllyasviel/control_v11p_sd15_canny)，原版标记 OpenRAIL，使用 [FP16 转换版](https://huggingface.co/comfyanonymous/ControlNet-v1-1_fp16_safetensors)，约 723 MB。
+- [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp/releases/tag/master-1282-96eeca1)，MIT，Windows Vulkan x64 压缩包约 33 MB。
+
+### 开发运行
+
+在仓库根目录运行：
 
 ```sh
 npm ci
 npm run dev -- --host 127.0.0.1
 ```
 
-打开终端打印的地址，默认是 `http://127.0.0.1:5173/`。
-
-当前 Windows 工作区无全局 npm 时，也可以使用项目内命令：
-
-```powershell
-node .tools/npm/bin/npm-cli.js run dev -- --host 127.0.0.1
-```
+打开终端打印的地址，默认是 `http://127.0.0.1:5173/`。本机推理需要 Vite dev 或 preview 的本机进程，不依赖浏览器 WebGPU。
 
 ## 项目结构
 
@@ -43,8 +65,11 @@ node .tools/npm/bin/npm-cli.js run dev -- --host 127.0.0.1
 - `src/pages/DeckPages.tsx`：卡组库、工坊和卡组详情
 - `src/pages/LinkGamePages.tsx`：连连看关卡地图、游戏和结算
 - `src/pages/Match3GamePage.tsx`：消消乐关卡地图、游戏和结算
-- `src/data/sticker.ts`：本地背景分离、保边平滑、颜色优化和轮廓增强
-- `src/data/stylize.ts`：浏览器图片解码、贴纸合成及导出
+- `src/data/healingAnime.ts`：独立 Skill 配置、提示词与参数范围
+- `src/data/localDiffusion.ts`、`server/diffusion.ts`：浏览器客户端与同源环回接口
+- `server/subject.ts`、`server/structure.ts`：主体分割、分类、透明合成与轮廓引导
+- `server/cli.ts`、`server/redraw.ts`、`server/modelCache.ts`：拖图入口、共享重绘流程和模型缓存
+- `src/components/MaterialLibrary.tsx`：个人素材库、素材选择和 PNG 下载
 - `src/data/database.ts`：IndexedDB 本地数据存储
 - `src/games/`：连连看、消消乐和关卡逻辑
 - `src/styles.css`：主题样式和手机、平板、电脑端响应式布局
@@ -52,15 +77,11 @@ node .tools/npm/bin/npm-cli.js run dev -- --host 127.0.0.1
 
 数据保存在当前浏览器的当前来源下，不会自动跨设备同步。为了兼容之前的本地版本，IndexedDB 数据库仍使用 `momo-play` 名称。
 
-## 本地贴纸处理
-
-照片不会上传。页面加载后，导入、处理、保存和使用卡组均在浏览器内完成，不需要联网调用生成服务、配置密钥或下载模型。第一次打开网站及重新加载网页仍需要访问静态站点。
-
-浏览器逐张解码照片，保留长宽比，用最长边 448 像素的工作图进行处理。已有透明背景的图片沿用原有轮廓；其他照片从边缘取色，只移除与边缘连通的相近背景。以纯色、与主体对比明显的背景效果最好。复杂背景或低对比度可能分离不准，无法可靠分离时会保留圆角完整画面。这是像素滤镜，不会重新绘制人物或虚构细节。
-
-保存卡组时，原图与 512 × 512 透明贴纸一起写入当前浏览器。卡框和底色由已有卡片组件与游戏棋盘渲染。旧卡组不会被重新处理或覆盖。清除网站数据会同时删除本机保存的照片、卡组和进度。
+保存卡组时，原图与卡片图独立写入当前浏览器。删除个人素材不会影响已保存的卡组。旧卡组不会被重新处理或覆盖。清除网站数据会同时删除本机保存的照片、素材、卡组和进度。
 
 ## GitHub Pages
+
+静态站点与手机不能直接运行 Windows 本机模型。可在创建页打开已启动的本机版，或用「导入成品 PNG」把本机生成的图片加入线上版卡组。本机版和线上版的浏览器存储彼此独立，照片、素材与进度不会推送到仓库。直接导入的照片和 PNG 是自选素材，不会自动经过 AI 处理。
 
 推送到 `main` 后，GitHub Actions 会自动检查、构建并发布到：
 
@@ -82,3 +103,10 @@ npm run test:ui
 ```
 
 Playwright 测试覆盖手机、平板和桌面尺寸，以及断网导入、生成卡片、保存卡组、进入游戏和真实操作流程。
+
+真实模型测试默认跳过。先准备 `portrait.jpg`、`cat.jpg`、`earphones.jpg`、`fruit.jpg`、`dog.jpg`、`burger.jpg` 六张本地样片，缓存好模型后在 PowerShell 中运行：
+
+```powershell
+$env:HEALING_PHOTOS = '样片目录的绝对路径'
+npm run test:ui -- healing.spec.ts --project=desktop
+```

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { artwork } from './artwork'
 
 async function checkLayout(page: Page, options: { allowVerticalOverflow?: boolean } = {}) {
   const size = await page.evaluate(() => ({
@@ -8,6 +9,26 @@ async function checkLayout(page: Page, options: { allowVerticalOverflow?: boolea
   expect(size.extraWidth).toBe(0)
   if (!options.allowVerticalOverflow) expect(size.extraHeight).toBe(0)
   await expect(page.getByRole('heading', { level: 1 })).toBeInViewport({ ratio: 1 })
+}
+
+async function checkPlayLayout(page: Page) {
+  const original = page.viewportSize()!
+  for (const [width, height] of [[390, 665], [375, 628], [320, 568], [568, 320], [844, 390], [1024, 576]] as const) {
+    await page.setViewportSize({ width, height })
+    await checkLayout(page)
+    const overlap = await page.evaluate(() => {
+      const areas = [...document.querySelectorAll('nav, .play-board, .match3-board, .game-tools, .match3-footer')]
+        .map(el => el.getBoundingClientRect())
+      return areas.some((a, i) => areas.slice(i + 1).some(b =>
+        a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top))
+    })
+    expect(overlap, `${width}x${height}`).toBe(false)
+    for (const control of await page.locator('.game-tool, .match3-tool').all()) {
+      await expect(control).toBeInViewport({ ratio: 1 })
+      await control.click({ trial: true })
+    }
+  }
+  await page.setViewportSize(original)
 }
 
 test('shell navigation and local preferences', async ({ page }, info) => {
@@ -32,7 +53,7 @@ test('shell navigation and local preferences', async ({ page }, info) => {
   await checkLayout(page)
   await page.getByRole('link', { name: '创建卡组' }).click()
   await expect(page).toHaveURL(/\/create$/)
-  await expect(page.getByRole('heading', { name: '做一套泡泡卡片' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '治愈系动画' })).toBeVisible()
   await checkLayout(page, { allowVerticalOverflow: true })
   await page.getByRole('link', { name: '大厅' }).click()
   await expect(page).toHaveURL(/\/$/)
@@ -64,6 +85,8 @@ test('compact and landscape controls do not overlap', async ({ page }) => {
 })
 
 test('blocked storage keeps the shell accessible and warns the user', async ({ page }) => {
+  const errors: Error[] = []
+  page.on('pageerror', error => errors.push(error))
   await page.addInitScript(() => {
     Object.defineProperty(window, 'indexedDB', { get() { throw new Error('Disabled') } })
   })
@@ -71,23 +94,46 @@ test('blocked storage keeps the shell accessible and warns the user', async ({ p
   await expect(page.getByRole('status')).toContainText('本地存储不可用')
   await page.getByRole('link', { name: '我的卡组' }).click()
   await expect(page.getByRole('heading', { name: '第一套卡片，等你来做' })).toBeVisible()
+  expect(errors).toEqual([])
 })
 
-test('deep links have explicit placeholders or a recoverable 404', async ({ page }) => {
+test('deep links have a recoverable empty state or 404', async ({ page }) => {
   for (const path of ['/studio', '/decks/test', '/games', '/games/link/levels',
     '/games/match3/play/1', '/games/link/result/10']) {
     await page.goto(path)
     await expect(page.getByText('暂未开放')).toHaveCount(0)
     await checkLayout(page)
   }
-  for (const path of ['/missing', '/games/other/levels', '/games/link/play/11']) {
+  for (const path of ['/missing', '/games/other/levels', '/games/link/play/16']) {
     await page.goto(path)
     await expect(page.getByRole('heading', { name: '页面不存在' })).toBeVisible()
   }
 })
 
+test('missing decks and result links never grant progress', async ({ page }) => {
+  for (const path of ['/decks/missing', '/games/link/play/1?deck=missing',
+    '/games/match3/play/1?deck=missing', '/games/link/result/10?deck=missing&score=500&time=3000&stars=3']) {
+    await page.goto(path)
+    await expect(page.getByRole('heading', { name: '找不到这套卡组' })).toBeVisible()
+    await expect(page.getByRole('link', { name: '返回卡组' })).toHaveAttribute('href', '/decks')
+  }
+  await page.goto('/games/match3/result/1')
+  await expect(page.getByRole('link', { name: '选择卡组' })).toBeVisible()
+  const count = await page.evaluate(() => new Promise<number>(resolve => {
+    const open = indexedDB.open('momo-play')
+    open.onsuccess = () => {
+      const request = open.result.transaction('progress').objectStore('progress').count()
+      request.onsuccess = () => resolve(request.result)
+      open.result.close()
+    }
+  }))
+  expect(count).toBe(0)
+})
+
 test('creates a photo deck offline and plays a real match-three move', async ({ page }, info) => {
   await page.goto('/create')
+  await page.getByRole('button', { name: '导入成品 PNG' }).waitFor()
+  await page.evaluate(() => document.fonts.ready)
   await page.waitForLoadState('networkidle')
   const network: string[] = []
   page.on('request', request => {
@@ -97,26 +143,23 @@ test('creates a photo deck offline and plays a real match-three move', async ({ 
   const images = await page.evaluate(() => {
     return ['#e87992', '#7db58b', '#9377c5', '#e4a94d', '#65a8c6', '#d17eb3'].map(color => {
       const canvas = document.createElement('canvas')
-      canvas.width = 600
-      canvas.height = 360
+      canvas.width = canvas.height = 512
       const context = canvas.getContext('2d')!
-      context.fillStyle = '#fff'
-      context.fillRect(0, 0, 600, 360)
       context.fillStyle = color
       context.beginPath()
-      context.arc(120, 145, 96, 0, Math.PI * 2)
+      context.arc(256, 256, 160, 0, Math.PI * 2)
       context.fill()
-      return canvas.toDataURL('image/jpeg').split(',')[1]!
+      context.lineWidth = 6
+      context.stroke()
+      return canvas.toDataURL('image/png').split(',')[1]!
     })
   })
-  await page.locator('input[type="file"]').first().setInputFiles(images.map((data, index) => ({
-    name: `bubble-${index + 1}.jpg`,
-    mimeType: 'image/jpeg',
+  await page.locator('input[accept="image/png"]').setInputFiles(images.map((data, index) => ({
+    name: `bubble-${index + 1}.png`,
+    mimeType: 'image/png',
     buffer: Buffer.from(data, 'base64'),
   })))
-  await expect(page.getByText('6 / 12 张')).toBeVisible()
-  await expect(page.getByRole('heading', { name: '自动生成 泡泡手绘 卡片' })).toBeVisible()
-  await expect(page.locator('.style-options')).toHaveCount(0)
+  await expect(page.locator('.section-caption').getByText('6 / 12 张')).toBeVisible()
   await expect(page.locator('.photo-preview.done')).toHaveCount(6, { timeout: 30000 })
   await expect(page.locator('.photo-preview img')).toHaveCount(6)
   const pixels = await page.locator('.photo-preview img').evaluateAll(async images => {
@@ -130,7 +173,9 @@ test('creates a photo deck offline and plays a real match-three move', async ({ 
       ctx.drawImage(img, 0, 0)
       const pixel = (x: number, y: number) => [...ctx.getImageData(x, y, 1, 1).data]
       return {
-        center: pixel(256, 256), corner: pixel(80, 80), rim: pixel(30, 256),
+        center: pixel(256, 256), corner: pixel(80, 80),
+        ink: ctx.getImageData(0, 256, 512, 1).data.some((v, i, row) =>
+          i % 4 === 3 && v > 220 && Math.max(row[i - 1]!, row[i - 2]!, row[i - 3]!) < 100),
         size: [img.naturalWidth, img.naturalHeight],
       }
     }))
@@ -140,11 +185,10 @@ test('creates a photo deck offline and plays a real match-three move', async ({ 
     expect(pixel.size).toEqual([512, 512])
     expect(pixel.center[3]).toBe(255)
     expect(pixel.corner[3]).toBe(0)
-    expect(pixel.rim[0]).toBeGreaterThan(230)
-    expect(pixel.rim[3]).toBeGreaterThanOrEqual(245)
+    expect(pixel.ink).toBe(true)
   }
   await checkLayout(page, { allowVerticalOverflow: true })
-  await page.screenshot({ path: info.outputPath('stickers.png'), fullPage: true })
+  await page.screenshot({ path: info.outputPath('offline.png'), fullPage: true })
   await page.getByRole('button', { name: '保存卡组' }).click()
   await expect(page).toHaveURL(/\/decks\/[a-f0-9-]+$/)
   const stored = await page.evaluate(async () => {
@@ -160,9 +204,8 @@ test('creates a photo deck offline and plays a real match-three move', async ({ 
     return blobs.map(blob => ({ size: blob.size, type: blob.type }))
   })
   expect(stored).toHaveLength(12)
-  expect(stored.filter(image => image.type === 'image/jpeg').map(image => image.size))
-    .toEqual(images.map(data => Buffer.from(data, 'base64').length))
-  expect(stored.filter(image => /image\/(webp|png)/.test(image.type) && image.size > 0)).toHaveLength(6)
+  expect(stored.filter(image => image.type === 'image/png').map(image => image.size))
+    .toEqual([...images, ...images].map(data => Buffer.from(data, 'base64').length))
   expect(network).toEqual([])
   await page.context().setOffline(false)
   await page.reload()
@@ -192,6 +235,7 @@ test('creates a photo deck offline and plays a real match-three move', async ({ 
   expect(playArea.boardBottom).toBeLessThanOrEqual(playArea.viewportHeight)
   expect(playArea.footerBottom).toBeLessThanOrEqual(playArea.viewportHeight)
   await page.screenshot({ path: info.outputPath('match3.png') })
+  if (info.project.name === 'phone') await checkPlayLayout(page)
 
   const move = await page.evaluate((): [number, number] | null => {
     const values = [...document.querySelectorAll<HTMLButtonElement>('[data-testid="match3-cell"]')]
@@ -235,9 +279,26 @@ test('creates a photo deck offline and plays a real match-three move', async ({ 
     viewport: window.innerWidth,
   }))
   expect(boardSize.right).toBeLessThanOrEqual(boardSize.viewport)
+  // A cascade may already have completed the level on the first swipe.
+  for (let turn = 0; turn < 3; turn++) {
+    if (await page.locator('.game-overlay, .result-page').count()) break
+    await page.getByRole('button', { name: '提示' }).click()
+    const pair = await page.locator('.match3-cell').evaluateAll(cells =>
+      cells.flatMap((cell, index) => cell.classList.contains('hinted') ? [index] : []))
+    expect(pair).toHaveLength(2)
+    for (const i of pair) await page.locator('.match3-cell').nth(i).press('Enter')
+    await expect(page.locator('.match3-tool:enabled, .game-overlay, .result-page').first()).toBeVisible()
+  }
+  await expect(page.getByRole('heading', { name: '消除达标！' })).toBeVisible()
+  await page.getByRole('link', { name: '下一关' }).click()
+  await expect(page).toHaveURL(/\/games\/match3\/play\/2\?deck=/)
+  await page.getByRole('link', { name: '关卡' }).click()
+  await expect(page.locator('.level-node.cleared')).toHaveCount(1)
+  await expect(page.locator('.level-node.unlocked')).toHaveCount(2)
 })
 
 test('drops a high-resolution portrait PNG offline and fits the whole subject', async ({ page }) => {
+  await page.route('**/__local/healing', route => route.fulfill({ json: { supported: false } }))
   await page.goto('/create')
   await page.waitForLoadState('networkidle')
   await page.context().setOffline(true)
@@ -260,40 +321,24 @@ test('drops a high-resolution portrait PNG offline and fits the whole subject', 
     dataTransfer.items.add(new File([blob], 'portrait.png', { type: 'image/png' }))
     zone.dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer }))
   })
-  const preview = page.locator('.photo-preview.done img')
+  const preview = page.locator('.photo-preview.done .style-imported img')
   await expect(preview).toHaveCount(1)
-  const result = await preview.evaluate(async (img: HTMLImageElement) => {
-    await img.decode()
-    const canvas = document.createElement('canvas')
-    canvas.width = canvas.height = 512
-    const ctx = canvas.getContext('2d')!
-    ctx.drawImage(img, 0, 0)
-    return {
-      top: [...ctx.getImageData(256, 64, 1, 1).data],
-      bottom: [...ctx.getImageData(256, 448, 1, 1).data],
-      shadow: ctx.getImageData(180, 256, 1, 1).data[3],
-      background: ctx.getImageData(144, 256, 1, 1).data[3],
-    }
-  })
-  expect(result.top[0]).toBeGreaterThan(190)
-  expect(result.bottom[2]).toBeGreaterThan(170)
-  expect(result.shadow).toBeGreaterThan(0)
-  expect(result.shadow).toBeLessThan(100)
-  expect(result.background).toBe(0)
+  await expect(preview).toHaveJSProperty('naturalWidth', 2400)
+  await expect(preview).toHaveJSProperty('naturalHeight', 3600)
+  await expect(preview).toHaveCSS('object-fit', 'contain')
   await expect(page.getByRole('button', { name: '保存卡组' })).toHaveCount(0)
 })
 
-test('camera, retry, 12-card limit and a link-game pair with saved stickers', async ({ page }, info) => {
+test('invalid PNG, 12-card limit and a link-game pair with saved artwork', async ({ page }, info) => {
   await page.goto('/create')
-  const picker = page.locator('input[type=file]').first()
-  await page.locator('input[capture=environment]').setInputFiles('public/heart.webp')
+  const picker = page.locator('input[accept="image/png"]')
+  await picker.setInputFiles(await artwork('heart'))
   await expect(page.locator('.photo-preview.done')).toHaveCount(1)
   await expect(page.getByRole('button', { name: '保存卡组' })).toHaveCount(0)
   await picker.setInputFiles({ name: 'broken.png', mimeType: 'image/png', buffer: Buffer.from('bad') })
-  await page.getByRole('button', { name: '重试这张' }).click()
-  await expect(page.locator('.photo-error')).toContainText('图片无法读取')
-  await page.getByRole('button', { name: '移除broken.png' }).click()
-  const assets = ['star', 'momo', 'pad', 'sky', 'cards', 'heart'].map(name => `public/${name}.webp`)
+  await expect(page.getByRole('status')).toContainText('无法读取')
+  await expect(page.locator('.photo-preview')).toHaveCount(1)
+  const assets = await Promise.all(['star', 'momo', 'pad', 'sky', 'cards', 'heart'].map(artwork))
   await picker.setInputFiles([...assets, ...assets])
   await expect(page.locator('.photo-preview.done')).toHaveCount(12, { timeout: 30000 })
   await expect(page.getByRole('status')).toContainText('超出的图片没有添加')
@@ -312,9 +357,61 @@ test('camera, retry, 12-card limit and a link-game pair with saved stickers', as
   await page.screenshot({ path: info.outputPath('link.png') })
   await page.getByRole('button', { name: /提示/ }).click()
   await expect(page.locator('.play-cell.hinted')).toHaveCount(2)
+  // Axis-aligned strokes have a zero-width or zero-height SVG bounding box.
+  await expect(page.locator('.match-path')).toBeVisible()
+  await expect(page.locator('.match-path circle:visible')).toHaveCount(2)
+  const line = page.locator('.match-path polyline').last()
+  expect(await line.evaluate((el: SVGPolylineElement) => el.getTotalLength())).toBeGreaterThan(0)
+  await expect(line).not.toHaveCSS('stroke', 'none')
   const pair = await page.locator('.play-cell').evaluateAll(cells =>
     cells.flatMap((cell, index) => cell.classList.contains('hinted') ? [index] : []))
   for (const i of pair) await page.locator('.play-cell').nth(i).click()
   await expect(page.locator('.play-cell.has-card')).toHaveCount(46)
   await expect(page.locator('.play-status')).toContainText('100')
+  if (info.project.name === 'phone') {
+    await checkPlayLayout(page)
+    await page.goto(page.url().replace('/play/1?', '/play/10?'))
+    await expect(page.locator('.play-cell')).toHaveCount(72)
+    await checkPlayLayout(page)
+    await page.goto(page.url().replace('/play/', '/result/') + '&score=3600&time=74000&stars=2')
+    await page.getByRole('link', { name: '回到关卡地图' }).click()
+    await expect(page.locator('.level-node')).toHaveCount(15)
+    await expect(page.locator('.level-node.cleared')).toHaveCount(0)
+  }
+})
+
+test('finishes the last link level and replays it on a compact screen', async ({ page }) => {
+  test.setTimeout(60000)
+  await page.goto('/create')
+  await page.locator('input[accept="image/png"]').setInputFiles(
+    await Promise.all(['star', 'heart', 'momo', 'pad', 'emblem', 'bloom'].map(artwork)))
+  await page.getByRole('button', { name: '保存卡组' }).click()
+  await expect(page.locator('.detail-card img')).toHaveCount(6)
+  const deck = new URL(page.url()).pathname.split('/').pop()
+  await page.goto(`/games/link/play/15?deck=${deck}`)
+  const tiles = page.locator('.play-cell.has-card')
+  await expect(tiles).toHaveCount(72)
+  for (let remaining = 72; remaining > 0; remaining -= 2) {
+    await page.getByRole('button', { name: /提示/ }).click()
+    const pair = page.locator('.play-cell.hinted')
+    await expect(pair).toHaveCount(2)
+    await pair.first().press('Enter')
+    await pair.last().press('Enter')
+    await expect(tiles).toHaveCount(remaining - 2)
+  }
+  await expect(page.getByRole('heading', { name: '配对成功！' })).toBeVisible()
+  const scores = page.locator('.result-stats b')
+  await expect(scores.last()).toHaveText((await scores.first().innerText()))
+  for (const [width, height] of [[320, 568], [568, 320]] as const) {
+    await page.setViewportSize({ width, height })
+    await checkLayout(page)
+    for (const link of await page.locator('.result-page a').all()) {
+      await expect(link).toBeInViewport({ ratio: 1 })
+      await link.click({ trial: true })
+    }
+  }
+  await page.getByRole('link', { name: '再玩一次' }).click()
+  await expect(page).toHaveURL(`/games/link/play/15?deck=${deck}`)
+  await expect(tiles).toHaveCount(72)
+  await expect(page.locator('.play-status')).toContainText('分数 0')
 })

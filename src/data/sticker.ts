@@ -9,7 +9,7 @@ function difference(data: Uint8ClampedArray, a: number, b: number) {
 }
 
 // A separable, range-weighted blur softens texture without mixing across strong edges.
-function smooth({ data, width, height }: Frame) {
+export function smooth({ data, width, height }: Frame) {
   const weights = Float32Array.from({ length: 256 }, (_, d) => Math.exp(-d * d / 1500))
   const copy = new Uint8ClampedArray(data.length)
   for (const step of [1, width]) {
@@ -121,7 +121,7 @@ function backgroundMask({ data, width, height }: Frame) {
   return mask
 }
 
-function cutout(frame: Frame) {
+export function cutout(frame: Frame) {
   const { data, width, height } = frame
   // Keep existing alpha, including translucent edges and detached pieces of PNGs.
   let transparent = 0

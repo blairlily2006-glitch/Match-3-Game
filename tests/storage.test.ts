@@ -1,6 +1,23 @@
 import 'fake-indexeddb/auto'
 import { expect, it } from 'vitest'
-import { openMomoDB } from '../src/data/database'
+import { openDB } from 'idb'
+import { listProgress, openMomoDB, saveProgress } from '../src/data/database'
+
+it('adds a material library without losing version-one images or settings', async () => {
+  const old = await openDB('previous-version', 1, {
+    upgrade(db) {
+      for (const name of ['images', 'settings', 'decks', 'progress']) db.createObjectStore(name)
+    },
+  })
+  await old.put('images', new Blob(['old card']), 'card')
+  await old.put('settings', { sound: false, reduceMotion: true }, 'preferences')
+  old.close()
+  const db = await openMomoDB('previous-version')
+  expect(await db.count('materials')).toBe(0)
+  expect(await (await db.get('images', 'card'))?.text()).toBe('old card')
+  expect(await db.get('settings', 'preferences')).toEqual({ sound: false, reduceMotion: true })
+  db.close()
+})
 
 it('starts empty and keeps media and settings after reconnecting', async () => {
   const db = await openMomoDB('storage')
@@ -25,4 +42,14 @@ it('isolates progress by game and level', async () => {
   expect((await db.get('progress', ['match3', 1]))?.stars).toBe(1)
   expect(await db.get('progress', ['link', 2])).toBeUndefined()
   db.close()
+})
+
+it('keeps the best score, stars and time independently on replay', async () => {
+  const first = { game: 'link', level: 2, bestScore: 300, stars: 2, bestTimeMs: 45000 } as const
+  await saveProgress(first)
+  await Promise.all([
+    saveProgress({ ...first, bestScore: 500, stars: 1 }),
+    saveProgress({ ...first, bestScore: 200, bestTimeMs: 30000 }),
+  ])
+  expect(await listProgress('link')).toEqual([{ ...first, bestScore: 500, bestTimeMs: 30000 }])
 })

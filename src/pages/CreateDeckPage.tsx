@@ -1,108 +1,178 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react'
-import { Camera, Check, ImagePlus, LoaderCircle, RefreshCw, Sparkles, X } from 'lucide-react'
-import { useNavigate } from 'react-router-dom'
-import type { Card, Deck } from '../domain/models'
-import { photoLimits } from '../domain/models'
-import { saveDeck } from '../data/database'
-import { autoCardStyle, autoCardStyleName, stylizePhoto } from '../data/stylize'
+import { Bookmark, Camera, Check, Download, ImagePlus, Images, LoaderCircle, PencilLine, RefreshCw, Sparkles, X, ZoomIn } from 'lucide-react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
+import type { Card, Deck, RedrawStyle } from '../domain/models'
+import { photoLimits, styleName } from '../domain/models'
+import { saveDeck, saveMaterial, type Material } from '../data/database'
+import { controls, defaults, healing, maxPhotoBytes, type Finish, type Subject } from '../data/healingAnime'
+import { redrawPhoto, supportsHealing } from '../data/localDiffusion'
+import { Artwork, downloadArtwork, MaterialLibrary } from '../components/MaterialLibrary'
+import { CameraCapture } from '../components/CameraCapture'
 
 interface PhotoDraft {
   id: string
   file: File
   artwork?: Blob
+  subject: Subject
+  style: RedrawStyle
+  materialId?: string
   state: 'ready' | 'working' | 'done' | 'error'
   error?: string
 }
 
-function PhotoPreview({ blob, name }: { blob?: Blob; name: string }) {
-  const [url, setUrl] = useState('')
-  useEffect(() => {
-    if (!blob) return
-    const next = URL.createObjectURL(blob)
-    setUrl(next)
-    return () => URL.revokeObjectURL(next)
-  }, [blob])
-  return (
-    <span className="preview-tile style-sticker">
-      {url ? <img src={url} alt={name} /> : <ImagePlus aria-hidden="true" />}
-      <span className="media-tile__shine" />
-    </span>
-  )
-}
-
 export function CreateDeckPage() {
+  const [search] = useSearchParams()
+  const [options, setOptions] = useState(defaults)
+  const [supported, setSupported] = useState<boolean>()
+  const task = useRef<AbortController | null>(null)
+  const [library, setLibrary] = useState(search.has('library'))
+  const [lastSaved, setLastSaved] = useState<string>()
+  const [preview, setPreview] = useState<PhotoDraft>()
+  const dialog = useRef<HTMLDialogElement>(null)
   const [photos, setPhotos] = useState<PhotoDraft[]>([])
+  const [progress, setProgress] = useState('')
   const [deckName, setDeckName] = useState('')
-  const [saving, setSaving] = useState(false)
+  const [saving, setSaving] = useState<'deck' | 'material' | 'import'>()
   const [dragging, setDragging] = useState(false)
   const [notice, setNotice] = useState('')
   const input = useRef<HTMLInputElement>(null)
   const camera = useRef<HTMLInputElement>(null)
+  const [cameraOpen, setCameraOpen] = useState(false)
+  const pngInput = useRef<HTMLInputElement>(null)
   const active = useRef(true)
   const navigate = useNavigate()
-  const progress = photos.filter(photo => photo.state === 'done' || photo.state === 'error').length
-  const busy = saving || progress < photos.length
+  const busy = !!saving || !!progress
+  const waiting = photos.filter(photo => photo.state !== 'done')
   const generated = photos.length >= photoLimits.min &&
     photos.every((photo): photo is PhotoDraft & { artwork: Blob } => photo.state === 'done' && !!photo.artwork)
 
   useEffect(() => {
     active.current = true
-    return () => { active.current = false }
+    void supportsHealing().then(setSupported)
+    return () => { active.current = false; task.current?.abort() }
   }, [])
 
-  async function generateOne(photo: PhotoDraft) {
-    patchPhoto(photo.id, { state: 'working', error: undefined })
-    try {
-      const artwork = await stylizePhoto(photo.file)
-      patchPhoto(photo.id, { state: 'done', artwork })
-    } catch (error) {
-      patchPhoto(photo.id, {
-        state: 'error',
-        error: error instanceof Error ? error.message : '生成失败',
-      })
+  async function generate(drafts: PhotoDraft[]) {
+    if (busy || !supported || task.current || !drafts.length) return
+    setLibrary(false)
+    setNotice(current => current.startsWith('已取消') ? '' : current)
+    const controller = new AbortController()
+    task.current = controller
+    const { signal } = controller
+    for (const [index, photo] of drafts.entries()) {
+      if (signal.aborted) break
+      const report = (status: string) => setProgress(`${index + 1} / ${drafts.length} · ${status}`)
+      report('连接本机引擎')
+      patchPhoto(photo.id, { state: 'working', error: undefined })
+      try {
+        const artwork = await redrawPhoto(photo.file, photo.subject, options, report, signal)
+        signal.throwIfAborted()
+        patchPhoto(photo.id, { state: 'done', artwork, style: healing.skillId, materialId: undefined })
+      } catch (error) {
+        patchPhoto(photo.id, {
+          state: photo.artwork ? 'done' : signal.aborted ? 'ready' : 'error',
+          error: signal.aborted ? undefined : error instanceof Error ? error.message : '生成失败',
+        })
+      }
     }
+    task.current = null
+    if (signal.aborted) setNotice('已取消，已完成的图片已保留。')
+    setProgress('')
   }
 
-  async function autoGenerate(drafts: PhotoDraft[]) {
-    for (const photo of drafts) {
-      if (!active.current) return
-      await generateOne(photo)
+  async function importPhotos(files: File[], pngOnly: boolean) {
+    if (busy || !files.length) return
+    setSaving('import')
+    const accepted: PhotoDraft[] = []
+    let invalid = 0
+    for (const file of files) {
+      if (accepted.length + photos.length >= photoLimits.max) break
+      try {
+        if (file.size > maxPhotoBytes || !['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) throw new Error()
+        if (pngOnly || file.type === 'image/png') {
+          const header = new DataView(await file.slice(0, 24).arrayBuffer())
+          if (header.getUint32(0) !== 0x89504e47 || header.getUint32(4) !== 0x0d0a1a0a ||
+            header.getUint32(16) * header.getUint32(20) > 64000000) throw new Error()
+        }
+        const bitmap = await createImageBitmap(file)
+        bitmap.close()
+        accepted.push({ id: crypto.randomUUID(), file, artwork: file, style: 'imported', state: 'done', subject: '自动识别' })
+      } catch { invalid++ }
     }
+    setPhotos(current => [...current, ...accepted])
+    setNotice([invalid ? `${invalid} 张无法读取，请选择不超过 25 MB 的${pngOnly ? ' PNG' : '照片'}。` : '',
+      files.length > accepted.length + invalid ? `每套卡组最多 ${photoLimits.max} 张，超出的图片没有添加。` : ''].join(' ').trim())
+    setSaving(undefined)
   }
 
-  function addFiles(files: FileList | File[]) {
+  function openCamera() {
+    if (matchMedia('(pointer: coarse)').matches || !navigator.mediaDevices?.getUserMedia) camera.current?.click()
+    else setCameraOpen(true)
+  }
+
+  function addFiles(files: FileList | File[], auto = false) {
     if (busy) return
-    const valid = Array.from(files).filter(file => file.type.startsWith('image/'))
+    if (supported === undefined) {
+      setNotice('正在连接本机引擎，请稍后再拖入照片。')
+      return
+    }
+    if (supported === false) return void importPhotos(Array.from(files), false)
+    const valid = Array.from(files).filter(file => file.size > 0 && file.size <= maxPhotoBytes &&
+      ['image/png', 'image/jpeg', 'image/webp'].includes(file.type))
     const remaining = photoLimits.max - photos.length
-    const accepted = valid.slice(0, remaining).map(file => ({
-      id: crypto.randomUUID(), file, state: 'ready' as const,
+    const accepted: PhotoDraft[] = valid.slice(0, remaining).map(file => ({
+      id: crypto.randomUUID(), file, state: 'ready', subject: '自动识别', style: healing.skillId,
     }))
     if (accepted.length < valid.length) setNotice(`每套卡组最多 ${photoLimits.max} 张，超出的图片没有添加。`)
-    else if (valid.length < files.length) setNotice('只接受图片文件。')
+    else if (valid.length < files.length) setNotice('请选择不超过 25 MB 的 JPG、PNG 或 WebP 照片。')
     else setNotice('')
     setPhotos(current => [...current, ...accepted])
-    if (accepted.length > 0) void autoGenerate(accepted)
+    if (auto) void generate(accepted)
   }
 
   function onDrop(event: DragEvent<HTMLElement>) {
     event.preventDefault()
     setDragging(false)
-    addFiles(event.dataTransfer.files)
+    addFiles(event.dataTransfer.files, true)
   }
 
   function patchPhoto(id: string, patch: Partial<PhotoDraft>) {
     setPhotos(current => current.map(photo => photo.id === id ? { ...photo, ...patch } : photo))
   }
 
-  async function retryPhoto(photo: PhotoDraft) {
+  function addMaterial(material: Material) {
+    if (busy || photos.length >= photoLimits.max) return
+    setPhotos(current => [...current, { id: crypto.randomUUID(), file: material.file, artwork: material.artwork,
+      subject: '自动识别', style: material.style, state: 'done', materialId: material.id }])
+    setNotice('')
+  }
+
+  async function collect(photo: PhotoDraft) {
+    if (busy || !photo.artwork || photo.materialId) return
+    setSaving('material')
+    setNotice('')
+    const id = crypto.randomUUID()
+    try {
+      await saveMaterial({ id, file: photo.file, artwork: photo.artwork, style: photo.style, createdAt: Date.now() })
+      setLastSaved(id)
+      patchPhoto(photo.id, { materialId: id })
+      setNotice('已保存到个人素材库')
+    } catch {
+      setNotice('素材保存失败，请检查浏览器存储权限和剩余空间。')
+    } finally {
+      setSaving(undefined)
+    }
+  }
+
+  function retryPhoto(photo: PhotoDraft) {
     if (busy) return
     setNotice('')
-    await generateOne(photo)
+    void generate([photo])
   }
 
   async function saveCollection() {
     if (!generated || busy) return
-    setSaving(true)
+    setSaving('deck')
     setNotice('')
     const id = crypto.randomUUID()
     const now = Date.now()
@@ -124,8 +194,8 @@ export function CreateDeckPage() {
     })
     const deck: Deck = {
       id,
-      name: deckName.trim() || '我的泡泡卡组',
-      style: autoCardStyle,
+      name: deckName.trim() || '我的治愈卡组',
+      style: photos.every(photo => photo.style === photos[0]!.style) ? photos[0]!.style : 'imported',
       cards,
       createdAt: now,
       updatedAt: now,
@@ -136,7 +206,7 @@ export function CreateDeckPage() {
     } catch {
       setNotice('保存失败，请检查浏览器的本地存储权限和剩余空间后重试。')
     } finally {
-      setSaving(false)
+      setSaving(undefined)
     }
   }
 
@@ -147,41 +217,106 @@ export function CreateDeckPage() {
   return (
     <section className="page-wrap create-page">
       <div className="page-heading">
-        <div><span className="eyebrow">MAKE YOUR OWN SET</span><h1>做一套泡泡卡片</h1>
-          <p>挑 6–12 张照片，统一变成可爱的手绘小图鉴。</p></div>
+        <div><span className="eyebrow">HEALING ANIME</span><h1>{healing.name}</h1>
+          <p>{supported ? '透明背景小卡片' : '本机 AI 重绘'} · 单张可收藏，6–12 张可组成游戏卡组。</p></div>
       </div>
+      {supported && <div className="style-switch" role="group" aria-label="动画笔触">
+        {(Object.keys(healing.finishes) as Finish[]).map(finish =>
+          <button key={finish} aria-pressed={options.finish === finish} disabled={busy}
+            onClick={() => setOptions({ ...options, finish })}>
+            {finish === '蜡笔绘本' ? <PencilLine /> : <Sparkles />}{finish}</button>)}
+      </div>}
 
       <input ref={input} hidden type="file" accept="image/*" multiple
         onChange={event => { if (event.target.files) addFiles(event.target.files); event.target.value = '' }} />
       <input ref={camera} hidden type="file" accept="image/*" capture="environment" multiple
         onChange={event => { if (event.target.files) addFiles(event.target.files); event.target.value = '' }} />
+      <input ref={pngInput} hidden type="file" accept="image/png" multiple
+        onChange={event => { void importPhotos(Array.from(event.target.files ?? []), true); event.target.value = '' }} />
+      {cameraOpen && <CameraCapture onCapture={file => addFiles([file])}
+        onChoose={() => input.current?.click()} onClose={() => setCameraOpen(false)} />}
 
-      <section className={`upload-zone ${dragging ? 'is-dragging' : ''}`}
+      <section className={`upload-zone ${photos.length ? 'has-photos' : ''} ${dragging ? 'is-dragging' : ''}`}
         onDragOver={event => { event.preventDefault(); setDragging(true) }}
         onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setDragging(false) }}
         onDrop={onDrop}>
-        <div className="upload-mark"><ImagePlus /></div>
-        <h2>把喜欢的照片放进来</h2>
-        <p>JPG、PNG 或 WebP · 最多 {photoLimits.max} 张</p>
+        <img className="upload-mark" src={`${import.meta.env.BASE_URL}souvenirs.webp`} alt="" />
+        <h2>{supported === false ? '用原图或成品制作卡组' : '拖入照片，自动抠图重绘'}</h2>
+        <p>JPG、PNG 或 WebP · 每张最多 25 MB</p>
         <div className="upload-actions">
-          <button className="secondary-action" disabled={busy} onClick={() => input.current?.click()}><ImagePlus />选择照片</button>
-          <button className="secondary-action" disabled={busy} onClick={() => camera.current?.click()}><Camera />拍一张</button>
+          <button className="secondary-action" disabled={busy || supported === undefined} onClick={() => input.current?.click()}><ImagePlus />{supported === false ? '导入原图' : '选择照片'}</button>
+          <button className="secondary-action" disabled={busy || supported === undefined} onClick={openCamera}><Camera />拍一张</button>
+          <button className="secondary-action" disabled={busy} onClick={() => pngInput.current?.click()}><ImagePlus />导入成品 PNG</button>
+          <button className="secondary-action" disabled={busy} aria-expanded={library}
+            onClick={() => setLibrary(value => !value)}><Images />从素材库添加</button>
         </div>
         <span className="upload-count">{photos.length} / {photoLimits.max} 张</span>
       </section>
 
+      {library && <MaterialLibrary key={lastSaved}
+        picker={{ selected: photos.map(photo => photo.materialId), full: busy || photos.length >= photoLimits.max, add: addMaterial }} />}
+
+      <section className="dream-settings">
+        {supported === undefined ? <p>正在连接本机引擎…</p> : supported ? <>
+          <p>本机 AI · 首次下载约 3.2 GB，之后可离线重绘。照片不离开电脑。</p>
+          <div className="dream-controls">{controls.map(key => {
+            const { label, min, max, unit } = healing.parameters[key]
+            return <label key={key}>{label}<span>{options[key]}{unit}</span>
+              <input type="range" min={min} max={max} value={options[key]} disabled={busy}
+                aria-label={label} onChange={e => setOptions({ ...options, [key]: e.target.valueAsNumber })} />
+            </label>
+          })}</div>
+        </> : <>
+          <h2>蜡笔绘本 · 复古平涂</h2>
+          <p>未连接本机引擎。AI 抠图重绘仅在 Windows 本机版运行，网页版可导入成品。</p>
+          <p>Windows x64 · Vulkan 显卡 · Node.js 24 · 解压后双击「启动本机网站.cmd」</p>
+          <div className="upload-actions">
+            <a className="secondary-action" href="https://github.com/blairlily2006-glitch/Match-3-Game/archive/refs/heads/main.zip"><Download />下载本机版</a>
+            <a className="secondary-action" href="http://127.0.0.1:5173/create" target="_blank" rel="noreferrer"><Sparkles />打开本机版</a>
+          </div>
+        </>}
+      </section>
+      <div className="doodle-bar">
+        {supported && !progress && waiting.length > 0 && <button className="primary compact" disabled={busy}
+          onClick={() => void generate(waiting)}><Sparkles />开始重绘</button>}
+        {progress && <p className="auto-progress" role="status"><LoaderCircle className="spin" />{progress}</p>}
+        {progress && <button className="secondary-action" onClick={() => task.current?.abort()}><X />取消任务</button>}
+      </div>
+      {notice && <p role="status" className="form-notice">{notice}</p>}
       {photos.length > 0 && <section className="photo-preview-section">
-        <div className="section-caption"><h2>你的照片</h2><span>{photos.length} 张</span></div>
-        <div className="photo-preview-grid">
+        <div className="section-caption"><h2>卡片预览</h2><span>{photos.length} / {photoLimits.max} 张</span></div>
+        <div className="photo-preview-grid doodle-grid">
           {photos.map(photo => <article className={`photo-preview ${photo.state}`} key={photo.id}>
             <div className="photo-preview__image">
-              <PhotoPreview blob={photo.artwork} name={photo.file.name} />
+              <span className={`preview-tile style-${photo.style}`}>
+                {photo.artwork || photo.state !== 'error'
+                  ? <Artwork blob={photo.artwork ?? photo.file} name={photo.file.name} /> : <ImagePlus />}
+              </span>
+              {photo.artwork && <button className="zoom-art" title={photo.style === 'imported' ? '预览' : '对比原图'}
+                aria-label={`${photo.style === 'imported' ? '预览' : '对比原图'} ${photo.file.name}`} onClick={() => { setPreview(photo); dialog.current?.showModal() }}>
+                <ZoomIn /></button>}
               {photo.state === 'working' && <span className="photo-overlay"><LoaderCircle /></span>}
               {photo.state === 'done' && <span className="generated-check"><Check /></span>}
               {photo.state !== 'working' && !busy && <button className="remove-photo" aria-label={`移除${photo.file.name}`}
                 title="移除照片" onClick={() => removePhoto(photo.id)}><X /></button>}
             </div>
             <span className="photo-file-name">{photo.file.name}</span>
+            {supported && <label className="dream-subject">主体
+              <select value={photo.subject} disabled={busy} aria-label={`主体 ${photo.file.name}`}
+                onChange={e => patchPhoto(photo.id, { subject: e.target.value as Subject })}>
+                {Object.keys(healing.subjects).map(name => <option key={name}>{name}</option>)}
+              </select>
+            </label>}
+            {photo.state === 'done' && photo.artwork && <div className="artwork-tools">
+              {supported && <button title="重新生成" disabled={busy} aria-label={`重新生成 ${photo.file.name}`}
+                onClick={() => retryPhoto(photo)}><RefreshCw />{photos.length === 1 && '重画'}</button>}
+              <button title="下载图片" aria-label={`下载 ${photo.file.name}`}
+                onClick={() => downloadArtwork(photo.artwork!, photo.file.name, photo.style)}><Download />{photos.length === 1 && '下载'}</button>
+              <button title={photo.materialId ? '已保存' : '保存到个人素材库'} disabled={busy || !!photo.materialId}
+                aria-label={`${photo.materialId ? '已保存' : '保存到个人素材库'} ${photo.file.name}`}
+                onClick={() => void collect(photo)}>{photo.materialId ? <Check /> : <Bookmark />}
+                {photos.length === 1 && (photo.materialId ? '已收藏' : '收藏')}</button>
+            </div>}
             {photo.error && <span className="photo-error">{photo.error}</span>}
             {photo.state === 'error' && !busy && <button className="retry-photo"
               onClick={() => void retryPhoto(photo)}><RefreshCw />重试这张</button>}
@@ -189,26 +324,22 @@ export function CreateDeckPage() {
         </div>
       </section>}
 
-      <section className="auto-style-section">
-        <div className="auto-style-icon"><Sparkles /></div>
-        <div className="auto-style-copy"><div className="section-caption"><div><h2>自动生成 {autoCardStyleName} 卡片</h2>
-          <p>照片只在本机处理和保存，不会上传。背景越简单，贴纸轮廓越清晰。</p></div>
-          <span className="mode-pill">本地处理</span>
-        </div>
-        {busy && !saving && <p className="auto-progress" role="status"><LoaderCircle className="spin" />正在制作贴纸 {progress + 1} / {photos.length}</p>}
-        {!busy && photos.length > 0 && photos.some(photo => photo.state === 'error') &&
-          <p className="auto-progress is-error" role="status">有卡片生成失败，请点击对应图片下方的重试。</p>}
-        {notice && <p role="status" className="form-notice">{notice}</p>}
-        </div>
-      </section>
+      <dialog ref={dialog} className="compare-art" aria-label="卡片对比" onClose={() => setPreview(undefined)}
+        onClick={event => { if (event.target === event.currentTarget) dialog.current?.close() }}>
+        <button className="icon-action" aria-label="关闭预览" onClick={() => dialog.current?.close()}><X /></button>
+        {preview?.artwork && <div>
+          {preview.style !== 'imported' && <figure><Artwork blob={preview.file} name={preview.file.name} /><figcaption>原图</figcaption></figure>}
+          <figure><Artwork blob={preview.artwork} name={styleName(preview.style)} /><figcaption>{styleName(preview.style)}</figcaption></figure>
+        </div>}
+      </dialog>
 
       {generated && <section className="save-deck-section">
         <label className="deck-name-label">给卡组起个名字
-          <input value={deckName} disabled={saving} maxLength={32} placeholder="例如：小花园的朋友们"
+          <input value={deckName} disabled={!!saving} maxLength={32} placeholder="例如：小花园的朋友们"
             onChange={event => setDeckName(event.target.value)} />
         </label>
-        <button className="primary" disabled={saving} onClick={() => void saveCollection()}>
-          {saving ? <LoaderCircle className="spin" /> : <Check />}{saving ? '正在保存' : '保存卡组'}
+        <button className="primary" disabled={busy} onClick={() => void saveCollection()}>
+          {saving === 'deck' ? <LoaderCircle className="spin" /> : <Check />}保存卡组
         </button>
       </section>}
     </section>

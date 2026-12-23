@@ -1,10 +1,18 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { ArrowLeft, Check, Gamepad2, Plus, Save, Trash2 } from 'lucide-react'
-import type { Deck, LevelRecord } from '../domain/models'
-import { deleteDeck, getDeck, listDecks, listProgress, saveDeck } from '../data/database'
+import { ArrowLeft, Check, Gamepad2, Images, LockKeyhole, Pencil, Plus, Trash2 } from 'lucide-react'
+import { levels, type Deck, type Game, type LevelRecord } from '../domain/models'
+import { deleteDeck, listDecks, listProgress, saveDeck } from '../data/database'
+import { DeckLoader } from '../components/DeckLoader'
 import { MediaTile } from '../components/MediaTile'
-import { autoCardStyleName } from '../data/stylize'
+import { styleName } from '../domain/models'
+import { MaterialLibrary } from '../components/MaterialLibrary'
+
+const base = import.meta.env.BASE_URL
+
+function EmptyArt() {
+  return <img className="empty-art" src={`${base}souvenirs.webp`} alt="" />
+}
 
 function DeckCard({ deck, onDelete }: { deck: Deck; onDelete?: () => void }) {
   return (
@@ -30,17 +38,23 @@ function DeckCard({ deck, onDelete }: { deck: Deck; onDelete?: () => void }) {
 
 export function DeckLibrary() {
   const [decks, setDecks] = useState<Deck[]>([])
+  const [search] = useSearchParams()
+  const materials = search.get('view') === 'materials'
   useEffect(() => { void listDecks().then(setDecks).catch(() => setDecks([])) }, [])
   return (
     <section className="page-wrap">
       <div className="page-heading">
         <div><span className="eyebrow">YOUR COLLECTION</span><h1>我的卡组</h1>
           <p>把喜欢的照片收进一套软萌小卡片</p></div>
-        <Link className="primary compact" to="/create"><Plus />创建卡组</Link>
+        <div className="flex flex-wrap gap-2">
+          {materials ? <Link className="secondary-action" to="/decks"><ArrowLeft />返回卡组</Link>
+            : <Link className="secondary-action" to="/decks?view=materials"><Images />个人素材库</Link>}
+          <Link className="primary compact" to="/create"><Plus />创建卡组</Link>
+        </div>
       </div>
-      {decks.length === 0 ? (
+      {materials ? <MaterialLibrary /> : decks.length === 0 ? (
         <div className="empty-collection">
-          <div className="empty-bubble">♡</div><h2>第一套卡片，等你来做</h2>
+          <EmptyArt /><h2>第一套卡片，等你来做</h2>
           <p>挑选 6–12 张照片，做成专属游戏卡组。</p>
           <Link className="primary" to="/create"><Plus />开始创建</Link>
         </div>
@@ -59,18 +73,19 @@ export function DeckLibrary() {
 
 export function DeckDetailPage() {
   const { deckId = '' } = useParams()
-  const [deck, setDeck] = useState<Deck>()
+  return <DeckLoader id={deckId} key={deckId}>{deck => <DeckDetail deck={deck} />}</DeckLoader>
+}
+
+function DeckDetail({ deck }: { deck: Deck }) {
   const navigate = useNavigate()
-  useEffect(() => { void getDeck(deckId).then(setDeck).catch(() => setDeck(undefined)) }, [deckId])
-  if (!deck) return <section className="empty-collection"><h1>正在打开卡组…</h1></section>
   return (
     <section className="page-wrap">
       <Link className="back-link" to="/decks"><ArrowLeft />我的卡组</Link>
       <div className="page-heading">
         <div><span className="eyebrow">CARD COLLECTION · {deck.cards.length} ITEMS</span>
-          <h1>{deck.name}</h1><p>统一风格 · {autoCardStyleName}</p></div>
+          <h1>{deck.name}</h1><p>卡片风格 · {styleName(deck.style)}</p></div>
         <div className="flex flex-wrap gap-2">
-          <Link className="secondary-action" to={`/studio?deck=${deck.id}`}><Save />编辑卡片</Link>
+          <Link className="secondary-action" to={`/studio?deck=${deck.id}`}><Pencil />编辑卡片</Link>
           <Link className="primary compact" to={`/games?deck=${deck.id}`}><Gamepad2 />开始游戏</Link>
         </div>
       </div>
@@ -126,7 +141,7 @@ export function CardStudioPage() {
           <p>为这套收藏调整名称、卡面颜色和边框。</p></div>
       </div>
       {!deck ? <div className="empty-collection">
-        <div className="empty-bubble">♡</div><h2>还没有可以编辑的卡片</h2>
+        <EmptyArt /><h2>还没有可以编辑的卡片</h2>
         <p>先用自己的照片创建一套卡组。</p><Link className="primary" to="/create"><Plus />创建卡组</Link>
       </div> : <>
         <div className="studio-controls">
@@ -193,25 +208,25 @@ export function GameSelectPage() {
   const [decks, setDecks] = useState<Deck[]>([])
   const [search] = useSearchParams()
   useEffect(() => { void listDecks().then(setDecks).catch(() => setDecks([])) }, [])
-  const selected = search.get('deck')
+  const selected = decks.find(deck => deck.id === search.get('deck'))
   return (
     <section className="page-wrap">
       <div className="page-heading"><div><span className="eyebrow">PICK A PLAYGROUND</span>
         <h1>挑个小游戏</h1><p>每一局都用你的专属小卡片。</p></div></div>
-      {decks.length === 0 ? <div className="empty-collection"><div className="empty-bubble">♡</div>
+      {decks.length === 0 ? <div className="empty-collection"><EmptyArt />
         <h2>先做一套自己的卡片</h2><p>创建卡组后，就能开始玩啦。</p>
         <Link className="primary" to="/create"><Plus />创建卡组</Link></div> : <>
-        {selected && <p className="inline-note">已选「{decks.find(deck => deck.id === selected)?.name ?? '卡组'}」</p>}
+        {selected && <p className="inline-note">已选「{selected.name}」</p>}
         <div className="game-choices">
           <article className="game-choice is-ready">
-            <div className="game-choice__icon">🧸</div><span className="eyebrow">FIND THE PAIRS</span>
+            <img className="game-art" src={`${base}orbit.webp`} alt="" /><span className="eyebrow">FIND THE PAIRS</span>
             <h2>连连看</h2><p>找到相同小卡片，用不超过两个转弯的路线连起来。</p>
-            <Link className="primary" to={`/games/link/levels?deck=${selected || decks[0]?.id}`}>进入关卡</Link>
+            <Link className="primary" to={`/games/link/levels?deck=${selected?.id ?? decks[0]?.id}`}>进入关卡</Link>
           </article>
           <article className="game-choice is-ready">
-            <div className="game-choice__icon">🍬</div><span className="eyebrow">SWAP & MATCH</span>
+            <img className="game-art" src={`${base}bloom.webp`} alt="" /><span className="eyebrow">SWAP & MATCH</span>
             <h2>消消乐</h2><p>滑动相邻卡片，三个相同图案会消除，还能触发连锁和特殊卡片。</p>
-            <Link className="primary" to={`/games/match3/levels?deck=${selected || decks[0]?.id}`}>进入关卡</Link>
+            <Link className="primary" to={`/games/match3/levels?deck=${selected?.id ?? decks[0]?.id}`}>进入关卡</Link>
           </article>
         </div>
       </>}
@@ -219,36 +234,25 @@ export function GameSelectPage() {
   )
 }
 
-export function LevelMapPage() {
-  const { game: rawGame = 'link' } = useParams()
-  const game = rawGame === 'match3' ? 'match3' : 'link'
-  const [search] = useSearchParams()
-  const deckId = search.get('deck') ?? ''
-  const [deck, setDeck] = useState<Deck>()
+export function LevelMapPage({ game, deck }: { game: Game; deck: Deck }) {
   const [records, setRecords] = useState<LevelRecord[]>([])
   useEffect(() => {
-    void Promise.all([getDeck(deckId), listProgress(game)]).then(([value, progress]) => {
-      setDeck(value)
-      setRecords(progress)
-    }).catch(() => { setDeck(undefined); setRecords([]) })
-  }, [deckId, game])
-  if (!deck) return <section className="empty-collection"><h1>找不到这套卡组</h1>
-    <Link className="primary" to="/decks">返回卡组</Link></section>
+    void listProgress(game).then(setRecords).catch(() => setRecords([]))
+  }, [game])
   return (
     <section className="page-wrap level-page">
       <Link className="back-link" to={`/games?deck=${deck.id}`}><ArrowLeft />小游戏</Link>
       <div className="page-heading"><div><span className="eyebrow">{game === 'link' ? 'LINK THE MATCH' : 'THREE TO CLEAR'}</span>
         <h1>{game === 'link' ? '连连看关卡' : '消消乐关卡'}</h1><p>使用「{deck.name}」完成一场挑战。</p></div></div>
       <div className="level-map">
-        {Array.from({ length: 10 }, (_, index) => {
-          const level = index + 1
+        {levels.map(level => {
           const record = records.find(item => item.level === level)
           const unlocked = level === 1 || records.some(item => item.level === level - 1)
           return <Link key={level} aria-disabled={!unlocked}
             className={`level-node ${unlocked ? 'unlocked' : 'locked'} ${record ? 'cleared' : ''}`}
             to={unlocked ? `/games/${game}/play/${level}?deck=${deck.id}` : '#'}
             onClick={event => { if (!unlocked) event.preventDefault() }}>
-            <b>{level}</b><span>{record ? '★'.repeat(record.stars) : unlocked ? '开始' : '锁定'}</span>
+            <b>{level}</b><span>{record ? '★'.repeat(record.stars) : unlocked ? '开始' : <><LockKeyhole />锁定</>}</span>
           </Link>
         })}
       </div>

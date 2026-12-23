@@ -1,63 +1,33 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { useEffect, useRef, useState, type CSSProperties } from 'react'
+import { Link, useLocation, useSearchParams } from 'react-router-dom'
 import { ArrowLeft, Clock3, Lightbulb, RotateCw, Sparkles } from 'lucide-react'
-import type { Deck, Game, LevelRecord } from '../domain/models'
-import { getDeck, getImage, listProgress, saveProgress } from '../data/database'
+import { levels, type Deck, type Game, type Level } from '../domain/models'
+import { listProgress } from '../data/database'
+import { useDeckArt, useGameResult } from './useGame'
 import { findAnyMove, findLinkPath, makeBoard, shuffleBoardUntilPlayable, type Board, type Cell } from '../games/linkGame'
 
-function useDeckArt(deck?: Deck) {
-  const [art, setArt] = useState<Record<string, string>>({})
-  useEffect(() => {
-    let alive = true
-    const urls: string[] = []
-    if (deck) void Promise.all(deck.cards.map(async card => {
-      const id = card.artworkId ?? card.sourceImageId
-      const blob = await getImage(id)
-      if (blob) {
-        const url = URL.createObjectURL(blob)
-        urls.push(url)
-        return [card.id, url] as const
-      }
-      return [card.id, ''] as const
-    })).then(entries => { if (alive) setArt(Object.fromEntries(entries)) })
-    return () => {
-      alive = false
-      urls.forEach(url => URL.revokeObjectURL(url))
-    }
-  }, [deck])
-  return art
-}
-
-export function LinkGamePage() {
-  const { level: rawLevel = '1' } = useParams()
-  const level = Number(rawLevel)
-  const [search] = useSearchParams()
-  const deckId = search.get('deck') ?? ''
-  const navigate = useNavigate()
-  const [deck, setDeck] = useState<Deck>()
-  const [board, setBoard] = useState<Board>([])
+export function LinkGamePage({ deck, level }: { deck: Deck; level: Level }) {
+  const rows = Math.min(9, 6 + Math.floor((level - 1) / 3))
+  const cols = 8
+  const [board, setBoard] = useState<Board>(() => makeBoard(deck.cards.map(card => card.id), rows, cols))
   const [selected, setSelected] = useState<number | null>(null)
   const [hint, setHint] = useState<number[]>([])
   const [path, setPath] = useState<Cell[] | null>(null)
-  const [linePoints, setLinePoints] = useState('')
-  const [remaining, setRemaining] = useState(Math.max(75, 180 - (level - 1) * 9))
+  const timeLimit = level <= 10 ? 175 - (level - 1) * 9 : 94 - (level - 10) * 4
+  const [remaining, setRemaining] = useState(timeLimit)
   const [score, setScore] = useState(0)
   const [busy, setBusy] = useState(false)
   const [ended, setEnded] = useState(false)
-  const boardRef = useRef<HTMLDivElement>(null)
-  const startedAt = useRef(Date.now())
+  const hintTimer = useRef<number | undefined>(undefined)
   const art = useDeckArt(deck)
-  const rows = Math.min(9, 6 + Math.floor((level - 1) / 3))
-  const cols = 8
-  const cleared = board.length > 0 && board.every(item => item === null)
+  const cleared = deck.cards.length > 0 && board.every(item => item === null)
+  useGameResult('link', level, deck.id, cleared, score + remaining * 8,
+    remaining >= timeLimit * .5 ? 3 : remaining >= timeLimit * .22 ? 2 : 1)
 
-  useEffect(() => { void getDeck(deckId).then(setDeck).catch(() => setDeck(undefined)) }, [deckId])
-  useEffect(() => {
-    if (deck) setBoard(makeBoard(deck.cards.map(card => card.id), rows, cols))
-  }, [deck, rows])
+  useEffect(() => () => window.clearTimeout(hintTimer.current), [])
 
   useEffect(() => {
-    if (!deck || cleared || ended) return
+    if (cleared || ended) return
     const timer = window.setInterval(() => {
       setRemaining(value => {
         if (value <= 1) {
@@ -69,40 +39,11 @@ export function LinkGamePage() {
       })
     }, 1000)
     return () => window.clearInterval(timer)
-  }, [deck, cleared, ended])
+  }, [cleared, ended])
 
-  useLayoutEffect(() => {
-    const grid = boardRef.current
-    if (!grid || !path) { setLinePoints(''); return }
-    const sample = grid.querySelector<HTMLElement>('.play-cell')
-    if (!sample) return
-    const root = grid.getBoundingClientRect()
-    const tile = sample.getBoundingClientRect()
-    const gapX = Number.parseFloat(getComputedStyle(grid).columnGap) || 0
-    const gapY = Number.parseFloat(getComputedStyle(grid).rowGap) || 0
-    const insetX = tile.left - root.left
-    const insetY = tile.top - root.top
-    setLinePoints(path.map(cell => {
-      const x = insetX + tile.width / 2 + cell.col * (tile.width + gapX)
-      const y = insetY + tile.height / 2 + cell.row * (tile.height + gapY)
-      return `${x},${y}`
-    }).join(' '))
-  }, [path, board])
-
-  useEffect(() => {
-    if (!cleared || !deck) return
-    const elapsedMs = Date.now() - startedAt.current
-    const stars = remaining >= 90 ? 3 : remaining >= 38 ? 2 : 1
-    const finalScore = score + Math.max(0, remaining) * 8
-    const timeout = window.setTimeout(() => {
-      navigate(`/games/link/result/${level}?deck=${deck.id}&score=${finalScore}&time=${elapsedMs}&stars=${stars}`)
-    }, 500)
-    return () => window.clearTimeout(timeout)
-  }, [cleared, deck, level, navigate, remaining, score])
-
-  if (!deckId) return <section className="empty-collection"><h1>先选择一套卡组</h1>
-    <Link className="primary" to="/games">选择卡组</Link></section>
-  if (!deck) return <section className="empty-collection"><h1>正在准备卡片…</h1></section>
+  // Map cell centers to SVG units; keep paths outside the grid in the board gutter.
+  const axis = (index: number, size: number) => Math.min(size + 0.12, Math.max(-0.12, index + 0.5))
+  const points = path?.map(({ row, col }) => `${axis(col, cols)},${axis(row, rows)}`).join(' ')
 
   function chooseTile(index: number) {
     if (busy || ended || board[index] === null) return
@@ -112,6 +53,8 @@ export function LinkGamePage() {
     const to = { row: Math.floor(index / cols), col: index % cols }
     const matchPath = findLinkPath(board, rows, cols, from, to)
     if (!matchPath) { setSelected(index); return }
+    window.clearTimeout(hintTimer.current)
+    setHint([])
     setBusy(true)
     setPath(matchPath)
     window.setTimeout(() => {
@@ -130,15 +73,23 @@ export function LinkGamePage() {
   }
 
   function showHint() {
-    const move = findAnyMove(board, rows, cols)
-    if (!move) return
+    let move = findAnyMove(board, rows, cols)
+    if (!move) {
+      const next = shuffleBoardUntilPlayable(board, rows, cols)
+      setBoard(next)
+      move = findAnyMove(next, rows, cols)
+      if (!move) return
+    }
+    window.clearTimeout(hintTimer.current)
+    setSelected(null)
     const pair = [move.from.row * cols + move.from.col, move.to.row * cols + move.to.col]
     setHint(pair)
     setPath(move.path)
-    window.setTimeout(() => { setHint([]); setPath(null) }, 750)
+    hintTimer.current = window.setTimeout(() => { setHint([]); setPath(null) }, 1500)
   }
 
   function shuffleBoard() {
+    window.clearTimeout(hintTimer.current)
     setBoard(current => shuffleBoardUntilPlayable(current, rows, cols))
     setSelected(null)
     setHint([])
@@ -159,17 +110,21 @@ export function LinkGamePage() {
       <div className="play-status"><span>分数 <b>{score}</b></span><span>还剩 <b>{board.filter(Boolean).length}</b> 张</span></div>
 
       <div className="board-wrap">
-        <div className="play-board" ref={boardRef} style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
+        <div className="play-board" style={{ '--rows': rows, gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` } as CSSProperties}>
           {board.map((cardId, index) => {
             const card = deck.cards.find(item => item.id === cardId)
             return <button key={index} className={`play-cell ${cardId ? 'has-card' : 'empty'} ${selected === index ? 'selected' : ''} ${hint.includes(index) ? 'hinted' : ''}`}
+              data-kind={card && deck.cards.indexOf(card)} aria-pressed={selected === index}
               disabled={!cardId || busy || ended} aria-label={card ? card.name : '空位'}
               onClick={() => chooseTile(index)}>
               {card && art[card.id] && <img src={art[card.id]} alt="" draggable="false" />}
             </button>
           })}
-          {path && linePoints && <svg className="match-path" aria-hidden="true">
-            <polyline points={linePoints} />
+          {path && <svg className="match-path" viewBox={`0 0 ${cols} ${rows}`} preserveAspectRatio="none" aria-hidden="true">
+            <polyline points={points} />
+            <polyline points={points} />
+            {[path[0]!, path[path.length - 1]!].map(({ row, col }) =>
+              <circle key={`${row}-${col}`} cx={col + 0.5} cy={row + 0.5} r=".14" />)}
           </svg>}
         </div>
       </div>
@@ -184,7 +139,7 @@ export function LinkGamePage() {
       </div>
 
       {ended && !cleared && <div className="game-overlay">
-        <div className="result-panel"><div className="result-emoji">⏰</div><h2>时间到啦</h2>
+        <div className="result-panel"><div className="result-emoji"><Clock3 /></div><h2>时间到啦</h2>
           <p>再来一次，看看能不能更快找到所有配对。</p>
           <button className="primary" onClick={() => window.location.reload()}>重新开始</button>
           <Link className="text-link" to={`/games/link/levels?deck=${deck.id}`}>回到关卡</Link>
@@ -197,39 +152,26 @@ export function LinkGamePage() {
   )
 }
 
-export function GameResultPage() {
-  const { level: rawLevel = '1' } = useParams()
-  const level = Number(rawLevel)
-  const { game: rawGame = 'link' } = useParams()
-  const game: Game = rawGame === 'match3' ? 'match3' : 'link'
+export function GameResultPage({ game, level, deck }: { game: Game; level: Level; deck: Deck }) {
   const [search] = useSearchParams()
-  const deckId = search.get('deck') ?? ''
-  const score = Number(search.get('score') ?? 0)
-  const time = Number(search.get('time') ?? 0)
-  const stars = Math.min(3, Math.max(1, Number(search.get('stars') ?? 1))) as 1 | 2 | 3
-  const [deck, setDeck] = useState<Deck>()
-  const [saved, setSaved] = useState(false)
-  const [bestScore, setBestScore] = useState(score)
+  const { state } = useLocation()
+  const deckId = deck.id
+  const score = Number(search.get('score'))
+  const time = Number(search.get('time'))
+  const stars = Number(search.get('stars'))
+  const [bestScore, setBestScore] = useState<number>()
 
-  useEffect(() => { void getDeck(deckId).then(setDeck).catch(() => setDeck(undefined)) }, [deckId])
   useEffect(() => {
-    if (saved || !level || level > 10) return
-    void listProgress(game).then(async records => {
-      const previous = records.find(record => record.level === level)
-      const next: LevelRecord = {
-        game,
-        level: level as LevelRecord['level'],
-        stars: Math.max(previous?.stars ?? 0, stars) as 1 | 2 | 3,
-        bestScore: Math.max(previous?.bestScore ?? 0, score),
-        bestTimeMs: previous?.bestTimeMs ? Math.min(previous.bestTimeMs, time) : time,
-      }
-      await saveProgress(next)
-      setBestScore(next.bestScore)
-      setSaved(true)
-    }).catch(() => setSaved(true))
-  }, [game, level, saved, score, stars, time])
+    void listProgress(game).then(records => {
+      setBestScore(records.find(record => record.level === level)?.bestScore)
+    }).catch(() => setBestScore(undefined))
+  }, [game, level])
 
-  const nextLevel = Math.min(10, level + 1)
+  if (!Number.isSafeInteger(score) || score <= 0 || !Number.isSafeInteger(time) || time <= 0 ||
+    ![1, 2, 3].includes(stars)) return <section className="empty-collection">
+    <h1>未找到本局成绩</h1><Link className="primary" to={`/games/${game}/levels?deck=${deckId}`}>回到关卡地图</Link>
+  </section>
+  const nextLevel = levels.at(level) ?? level
   return (
     <section className="result-page">
       <div className="result-confetti" aria-hidden="true">✦　✧　✿　✧　✦</div>
@@ -239,11 +181,12 @@ export function GameResultPage() {
       <div className="result-stats">
         <div><span>本局分数</span><b>{score.toLocaleString()}</b></div>
         <div><span>通关用时</span><b>{Math.floor(time / 60000)}:{String(Math.floor(time / 1000) % 60).padStart(2, '0')}</b></div>
-        <div><span>最佳分数</span><b>{bestScore.toLocaleString()}</b></div>
+        <div><span>最佳分数</span><b>{bestScore?.toLocaleString() ?? '-'}</b></div>
       </div>
-      {deck && <div className="result-deck"><span>使用卡组</span><b>{deck.name}</b></div>}
+      <div className="result-deck"><span>使用卡组</span><b>{deck.name}</b></div>
+      {state?.saveFailed && <p role="status">本局成绩未能保存，请检查本地存储设置。</p>}
       <Link className="primary" to={`/games/${game}/play/${nextLevel}?deck=${deckId}`}>
-        {level < 10 ? '下一关' : '再玩一次'} <Sparkles />
+        {level < levels.length ? '下一关' : '再玩一次'} <Sparkles />
       </Link>
       <Link className="text-link" to={`/games/${game}/levels?deck=${deckId}`}>回到关卡地图</Link>
     </section>

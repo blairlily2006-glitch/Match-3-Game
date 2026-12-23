@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { ArrowLeft, ArrowRight, Clock3, Lightbulb, RotateCw } from 'lucide-react'
-import type { Deck } from '../domain/models'
-import { getDeck, getImage } from '../data/database'
+import { Link } from 'react-router-dom'
+import { ArrowLeft, ArrowRight, Footprints, Clock3, Lightbulb, RotateCw, Sparkles } from 'lucide-react'
+import type { Deck, Level } from '../domain/models'
+import { useDeckArt, useGameResult } from './useGame'
 import {
   findAvailableSwap,
   isAdjacent,
@@ -13,26 +13,6 @@ import {
   type MatchBoard,
   type TileSpecial,
 } from '../games/match3'
-
-function useMatchArt(deck?: Deck) {
-  const [art, setArt] = useState<Record<string, string>>({})
-  useEffect(() => {
-    let alive = true
-    const urls: string[] = []
-    if (deck) void Promise.all(deck.cards.map(async card => {
-      const blob = await getImage(card.artworkId ?? card.sourceImageId)
-      if (!blob) return [card.id, ''] as const
-      const url = URL.createObjectURL(blob)
-      urls.push(url)
-      return [card.id, url] as const
-    })).then(entries => { if (alive) setArt(Object.fromEntries(entries)) })
-    return () => {
-      alive = false
-      urls.forEach(url => URL.revokeObjectURL(url))
-    }
-  }, [deck])
-  return art
-}
 
 function wait(milliseconds: number) {
   return new Promise<void>(resolve => window.setTimeout(resolve, milliseconds))
@@ -45,14 +25,11 @@ const specialNames: Record<TileSpecial, string> = {
   color: '同色清除',
 }
 
-export function Match3GamePage() {
-  const { level: rawLevel = '1' } = useParams()
-  const level = Number(rawLevel)
-  const [search] = useSearchParams()
-  const deckId = search.get('deck') ?? ''
-  const navigate = useNavigate()
-  const [deck, setDeck] = useState<Deck>()
-  const [board, setBoard] = useState<MatchBoard>([])
+export function Match3GamePage({ deck, level }: { deck: Deck; level: Level }) {
+  const cols = 8
+  const rows = 8
+  const [board, setBoard] = useState<MatchBoard>(() =>
+    deck.cards.length >= 3 ? makeMatchBoard(deck.cards.map(card => card.id), rows, cols) : [])
   const [selected, setSelected] = useState<number | null>(null)
   const [moves, setMoves] = useState(Math.max(12, 22 - (level - 1)))
   const [score, setScore] = useState(0)
@@ -60,56 +37,29 @@ export function Match3GamePage() {
   const [busy, setBusy] = useState(false)
   const [ended, setEnded] = useState(false)
   const [hinted, setHinted] = useState<number[]>([])
-  const [notice, setNotice] = useState('')
-  const startedAt = useRef(Date.now())
+  const [notice, setNotice] = useState('滑动一张卡片，和相邻卡片交换位置。')
   const busyRef = useRef(false)
   const gestureRef = useRef<{ index: number; x: number; y: number } | null>(null)
   const swipeHandledRef = useRef(false)
-  const art = useMatchArt(deck)
-  const cols = 8
-  const rows = 8
-  const goal = 480 + (level - 1) * 120
+  const art = useDeckArt(deck)
+  const goal = 550 + (level - 1) * 125
   const complete = score >= goal
 
-  useEffect(() => { void getDeck(deckId).then(setDeck).catch(() => setDeck(undefined)) }, [deckId])
-  useEffect(() => {
-    if (!deck) return
-    setBoard(makeMatchBoard(deck.cards.map(card => card.id), rows, cols))
-    startedAt.current = Date.now()
-    setMoves(Math.max(12, 22 - (level - 1)))
-    setScore(0)
-    setSeconds(0)
-    setEnded(false)
-    setSelected(null)
-    setHinted([])
-    setNotice('滑动一张卡片，和相邻卡片交换位置。')
-  }, [deck, level])
+  const startedAt = useGameResult('match3', level, deck.id, complete, score, moves >= 9 ? 3 : moves >= 4 ? 2 : 1)
 
   useEffect(() => {
-    if (!deck || ended || complete) return
+    if (deck.cards.length < 3 || ended || complete) return
     const timer = window.setInterval(() => setSeconds(Math.floor((Date.now() - startedAt.current) / 1000)), 1000)
     return () => window.clearInterval(timer)
-  }, [deck, ended, complete])
+  }, [deck, ended, complete, startedAt])
 
-  useEffect(() => {
-    if (!deck || !complete) return
-    const elapsed = Date.now() - startedAt.current
-    const stars = moves >= 9 ? 3 : moves >= 4 ? 2 : 1
-    const timeout = window.setTimeout(() => {
-      navigate(`/games/match3/result/${level}?deck=${deck.id}&score=${score}&time=${elapsed}&stars=${stars}`)
-    }, 550)
-    return () => window.clearTimeout(timeout)
-  }, [complete, deck, level, moves, navigate, score])
-
-  if (!deckId) return <section className="empty-collection"><h1>先选择一套卡组</h1><Link className="primary" to="/games">选择卡组</Link></section>
-  if (!deck) return <section className="empty-collection"><h1>正在准备卡片…</h1></section>
   if (deck.cards.length < 3) return <section className="empty-collection">
     <h1>这套卡组至少需要 3 张卡片</h1>
     <Link className="primary" to={`/games?deck=${deck.id}`}>返回小游戏</Link>
   </section>
 
   async function swapTiles(from: number, to: number) {
-    if (!deck || busyRef.current || ended || complete || !isAdjacent(from, to, cols)) return
+    if (busyRef.current || ended || complete || !isAdjacent(from, to, cols)) return
     const original = [...board]
     const swapped = [...original]
     ;[swapped[from], swapped[to]] = [swapped[to]!, swapped[from]!]
@@ -170,7 +120,7 @@ export function Match3GamePage() {
   }
 
   function chooseTile(index: number) {
-    if (!deck || busyRef.current || ended || complete || !board[index]) return
+    if (busyRef.current || ended || complete || !board[index]) return
     setHinted([])
     if (selected === null) {
       setSelected(index)
@@ -228,7 +178,7 @@ export function Match3GamePage() {
   }
 
   function reshuffle() {
-    if (!deck || busyRef.current || ended || complete) return
+    if (busyRef.current || ended || complete) return
     setBoard(makeMatchBoard(deck.cards.map(card => card.id), rows, cols))
     setSelected(null)
     setHinted([])
@@ -262,11 +212,13 @@ export function Match3GamePage() {
         <span><small>当前</small><b>{score.toLocaleString()}</b></span>
         <span><small>步数</small><b>{moves}</b></span>
       </div>
+      <div className="board-wrap">
       <div className="match3-board" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
         {board.map((tile, index) => {
           const card = deck.cards.find(item => item.id === tileCardId(tile))
           const special = tileSpecial(tile)
           return <button key={`${index}-${tile}`} data-testid="match3-cell"
+            data-kind={card && deck.cards.indexOf(card)}
             className={`match3-cell ${!tile ? 'clearing' : ''} ${selected === index ? 'selected' : ''} ${neighborIndices.includes(index) ? 'neighbor' : ''} ${hinted.includes(index) ? 'hinted' : ''} ${special ? `special-${special}` : ''}`}
             aria-label={`${card?.name ?? '空位'}${special ? `，${specialNames[special]}` : ''}`}
             aria-pressed={selected === index}
@@ -285,6 +237,7 @@ export function Match3GamePage() {
           </button>
         })}
       </div>
+      </div>
       <div className="match3-footer">
         <p role="status">{notice || '滑动相邻卡片；横向或纵向凑成三个，就会消除并自动下落。'}</p>
         <div className="match3-actions">
@@ -297,13 +250,13 @@ export function Match3GamePage() {
         </div>
       </div>
       {ended && !complete && <div className="game-overlay"><div className="result-panel">
-        <div className="result-emoji">🍬</div><h2>步数用完啦</h2>
+        <div className="result-emoji"><Footprints /></div><h2>步数用完啦</h2>
         <p>再来一局，试着多触发几次连锁消除。</p>
         <button className="primary" onClick={() => window.location.reload()}>重新开始</button>
         <Link className="text-link" to={`/games/match3/levels?deck=${deck.id}`}>回到关卡</Link>
       </div></div>}
       {complete && <div className="game-overlay"><div className="result-panel">
-        <div className="result-emoji">✦</div><h2>目标分数达成！</h2><p>正在整理你的通关星星…</p>
+        <div className="result-emoji"><Sparkles /></div><h2>目标分数达成！</h2><p>正在整理你的通关星星…</p>
       </div></div>}
     </section>
   )
