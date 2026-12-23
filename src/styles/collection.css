@@ -81,6 +81,22 @@
 /* Camera, file drop and local processing */
 .page-wrap.create-page { max-width: 860px; }
 .create-page .page-heading { justify-content: center; text-align: center; }
+.remote-ai { text-align: center; margin: 0 auto 20px; }
+.pair-row, .pair-row strong { display: flex; align-items: center; justify-content: center; gap: 8px; }
+.pair-row input {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  min-width: 0;
+  width: 260px;
+  height: 44px;
+  padding: 0 12px;
+  background: var(--paper);
+  font-size: 16px;
+}
+.pair-row button { flex: none; }
+.pair-row strong { font-size: 14px; }
+.remote-ai p { margin: 10px auto 0; max-width: 520px; font-size: 13px; overflow-wrap: anywhere; }
+.remote-ai [role=alert] { color: #92224b; font-weight: 700; }
 .style-switch {
   display: grid;
   grid-template-columns: 1fr 1fr;

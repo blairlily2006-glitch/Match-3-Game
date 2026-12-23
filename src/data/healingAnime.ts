@@ -25,6 +25,19 @@ export type Subject = keyof typeof healing.subjects
 export type Finish = keyof typeof healing.finishes
 export type Options = Record<keyof typeof healing.parameters, number> & { finish: Finish }
 export const controls = Object.keys(healing.parameters) as (keyof typeof healing.parameters)[]
+export function readSettings(params: URLSearchParams) {
+  const subject = params.get('subject') as Subject
+  const finish = params.get('finish') as Finish
+  const options = { finish, strength: Number(params.get('strength')), structure: Number(params.get('structure')),
+    steps: Number(params.get('steps')) }
+  if (!Object.hasOwn(healing.subjects, subject) || !Object.hasOwn(healing.finishes, finish) ||
+    controls.some(key => {
+      const { min, max } = healing.parameters[key]
+      return !Number.isInteger(options[key]) || options[key] < min || options[key] > max
+    })) return
+  return { subject, options }
+}
+
 export const defaults: Options = {
   strength: healing.parameters.strength.value, structure: healing.parameters.structure.value,
   steps: healing.parameters.steps.value, finish: '蜡笔绘本',

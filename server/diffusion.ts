@@ -1,6 +1,6 @@
 import type { Connect, Plugin } from 'vite'
 import { setTimeout as delay } from 'node:timers/promises'
-import { controls, healing, maxPhotoBytes, type Finish, type Subject } from '../src/data/healingAnime.ts'
+import { maxPhotoBytes, readSettings } from '../src/data/healingAnime.ts'
 
 const loopback = new Set(['::1', '127.0.0.1', '::ffff:127.0.0.1'])
 const supported = process.platform === 'win32' && process.arch === 'x64' && !!process.env.LOCALAPPDATA
@@ -22,15 +22,9 @@ const handler: Connect.NextHandleFunction = async (req, res) => {
   const length = Number(req.headers['content-length'])
   if (!Number.isSafeInteger(length) || length <= 0 || length > maxPhotoBytes) return fail(413)
   const params = new URL(req.url!, 'http://localhost').searchParams
-  const subject = params.get('subject') as Subject
-  const finish = params.get('finish') as Finish
-  const options = { finish, strength: Number(params.get('strength')), structure: Number(params.get('structure')),
-    steps: Number(params.get('steps')) }
-  if (!Object.hasOwn(healing.subjects, subject) || !Object.hasOwn(healing.finishes, finish) ||
-    controls.some(key => {
-      const { min, max } = healing.parameters[key]
-      return !Number.isInteger(options[key]) || options[key] < min || options[key] > max
-    })) return fail(400)
+  const settings = readSettings(params)
+  if (!settings) return fail(400)
+  const { subject, options } = settings
 
   // A cancelled native inference may need a moment to release the GPU.
   for (let i = 0; current?.signal.aborted && i < 40; i++) await delay(100)

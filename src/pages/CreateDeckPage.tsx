@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react'
-import { Bookmark, Camera, Check, Download, ImagePlus, Images, LoaderCircle, PencilLine, RefreshCw, Sparkles, X, ZoomIn } from 'lucide-react'
+import { Bookmark, Camera, Check, Download, ImagePlus, Images, LoaderCircle, PencilLine, RefreshCw, Sparkles, Unplug, Wifi, X, ZoomIn } from 'lucide-react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import type { Card, Deck, RedrawStyle } from '../domain/models'
 import { photoLimits, styleName } from '../domain/models'
 import { saveDeck, saveMaterial, type Material } from '../data/database'
 import { controls, defaults, healing, maxPhotoBytes, type Finish, type Subject } from '../data/healingAnime'
 import { redrawPhoto, supportsHealing } from '../data/localDiffusion'
+import { connect, connection, RemoteUnavailable } from '../data/remote'
 import { Artwork, downloadArtwork, MaterialLibrary } from '../components/MaterialLibrary'
 import { CameraCapture } from '../components/CameraCapture'
 
@@ -23,7 +24,12 @@ interface PhotoDraft {
 export function CreateDeckPage() {
   const [search] = useSearchParams()
   const [options, setOptions] = useState(defaults)
-  const [supported, setSupported] = useState<boolean>()
+  const [local, setLocal] = useState<boolean>()
+  const [paired, setPaired] = useState(connection.paired)
+  const [code, setCode] = useState(connection.invite)
+  const [connecting, setConnecting] = useState(false)
+  const [pairError, setPairError] = useState('')
+  const supported = paired ? true : local
   const task = useRef<AbortController | null>(null)
   const [library, setLibrary] = useState(search.has('library'))
   const [lastSaved, setLastSaved] = useState<string>()
@@ -41,16 +47,42 @@ export function CreateDeckPage() {
   const pngInput = useRef<HTMLInputElement>(null)
   const active = useRef(true)
   const navigate = useNavigate()
-  const busy = !!saving || !!progress
+  const busy = !!saving || !!progress || connecting
   const waiting = photos.filter(photo => photo.state !== 'done')
   const generated = photos.length >= photoLimits.min &&
     photos.every((photo): photo is PhotoDraft & { artwork: Blob } => photo.state === 'done' && !!photo.artwork)
 
   useEffect(() => {
     active.current = true
-    void supportsHealing().then(setSupported)
+    void supportsHealing().then(setLocal)
     return () => { active.current = false; task.current?.abort() }
   }, [])
+
+  async function pairComputer() {
+    if (busy) return
+    setConnecting(true)
+    setPairError('')
+    try {
+      const pair = await connect(code)
+      if (!active.current) return
+      connection.paired = pair
+      connection.invite = ''
+      setCode('')
+      setPaired(pair)
+    } catch (error) {
+      setPairError(error instanceof Error ? error.message : '配对失败，请重试。')
+    } finally {
+      setConnecting(false)
+    }
+  }
+
+  function disconnect() {
+    connection.paired = undefined
+    setPaired(undefined)
+    setPhotos(current => current.map(photo => photo.artwork ? photo : {
+      ...photo, state: 'done', error: undefined, artwork: photo.file, style: 'imported',
+    }))
+  }
 
   async function generate(drafts: PhotoDraft[]) {
     if (busy || !supported || task.current || !drafts.length) return
@@ -62,10 +94,10 @@ export function CreateDeckPage() {
     for (const [index, photo] of drafts.entries()) {
       if (signal.aborted) break
       const report = (status: string) => setProgress(`${index + 1} / ${drafts.length} · ${status}`)
-      report('连接本机引擎')
+      report(paired ? '连接远程引擎' : '连接本机引擎')
       patchPhoto(photo.id, { state: 'working', error: undefined })
       try {
-        const artwork = await redrawPhoto(photo.file, photo.subject, options, report, signal)
+        const artwork = await redrawPhoto(photo.file, photo.subject, options, report, signal, paired)
         signal.throwIfAborted()
         patchPhoto(photo.id, { state: 'done', artwork, style: healing.skillId, materialId: undefined })
       } catch (error) {
@@ -73,6 +105,7 @@ export function CreateDeckPage() {
           state: photo.artwork ? 'done' : signal.aborted ? 'ready' : 'error',
           error: signal.aborted ? undefined : error instanceof Error ? error.message : '生成失败',
         })
+        if (error instanceof RemoteUnavailable) break
       }
     }
     task.current = null
@@ -127,7 +160,7 @@ export function CreateDeckPage() {
     else if (valid.length < files.length) setNotice('请选择不超过 25 MB 的 JPG、PNG 或 WebP 照片。')
     else setNotice('')
     setPhotos(current => [...current, ...accepted])
-    if (auto) void generate(accepted)
+    if (auto && !paired) void generate(accepted)
   }
 
   function onDrop(event: DragEvent<HTMLElement>) {
@@ -218,8 +251,27 @@ export function CreateDeckPage() {
     <section className="page-wrap create-page">
       <div className="page-heading">
         <div><span className="eyebrow">HEALING ANIME</span><h1>{healing.name}</h1>
-          <p>{supported ? '透明背景小卡片' : '本机 AI 重绘'} · 单张可收藏，6–12 张可组成游戏卡组。</p></div>
+          <p>{supported ? '透明背景小卡片' : '照片卡片'} · 单张可收藏，6–12 张可组成游戏卡组。</p></div>
       </div>
+      {local === false && <section className="remote-ai">
+        {paired ? <>
+          <div className="pair-row">
+            <strong><Wifi />远程 AI 已连接</strong>
+            <button className="secondary-action compact" disabled={busy} onClick={disconnect}><Unplug />断开连接</button>
+          </div>
+          <p>重绘时，照片将经 Cloudflare 发送至配对电脑（{paired.endpoint.split('/')[2]}）。</p>
+        </> : <>
+          <form className="pair-row" onSubmit={event => { event.preventDefault(); void pairComputer() }}>
+            <input aria-label="配对码" placeholder="输入电脑上的配对码" value={code} type="password"
+              autoComplete="off" maxLength={96} disabled={busy} onChange={event => setCode(event.target.value)} />
+            <button className="primary compact" disabled={busy || !code.trim()}>
+              {connecting ? <LoaderCircle className="spin" /> : <Wifi />}{connecting ? '连接中' : '连接 AI'}
+            </button>
+          </form>
+          {pairError && <p role="alert">{pairError}</p>}
+          <p>仅与可信电脑配对。AI 重绘会经 Cloudflare 上传照片，普通导入不会上传。</p>
+        </>}
+      </section>}
       {supported && <div className="style-switch" role="group" aria-label="动画笔触">
         {(Object.keys(healing.finishes) as Finish[]).map(finish =>
           <button key={finish} aria-pressed={options.finish === finish} disabled={busy}
@@ -241,7 +293,7 @@ export function CreateDeckPage() {
         onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setDragging(false) }}
         onDrop={onDrop}>
         <img className="upload-mark" src={`${import.meta.env.BASE_URL}souvenirs.webp`} alt="" />
-        <h2>{supported === false ? '用原图或成品制作卡组' : '拖入照片，自动抠图重绘'}</h2>
+        <h2>{supported === false ? '用原图或成品制作卡组' : paired ? '选择照片进行 AI 重绘' : '拖入照片，自动抠图重绘'}</h2>
         <p>JPG、PNG 或 WebP · 每张最多 25 MB</p>
         <div className="upload-actions">
           <button className="secondary-action" disabled={busy || supported === undefined} onClick={() => input.current?.click()}><ImagePlus />{supported === false ? '导入原图' : '选择照片'}</button>
@@ -258,7 +310,7 @@ export function CreateDeckPage() {
 
       <section className="dream-settings">
         {supported === undefined ? <p>正在连接本机引擎…</p> : supported ? <>
-          <p>本机 AI · 首次下载约 3.2 GB，之后可离线重绘。照片不离开电脑。</p>
+          {!paired && <p>本机 AI · 首次下载约 3.2 GB，之后可离线重绘。照片不离开电脑。</p>}
           <div className="dream-controls">{controls.map(key => {
             const { label, min, max, unit } = healing.parameters[key]
             return <label key={key}>{label}<span>{options[key]}{unit}</span>
@@ -268,8 +320,7 @@ export function CreateDeckPage() {
           })}</div>
         </> : <>
           <h2>蜡笔绘本 · 复古平涂</h2>
-          <p>未连接本机引擎。AI 抠图重绘仅在 Windows 本机版运行，网页版可导入成品。</p>
-          <p>Windows x64 · Vulkan 显卡 · Node.js 24 · 解压后双击「启动本机网站.cmd」</p>
+          <p>未连接本机引擎。远程配对码由 Windows 端「启动线上重绘.cmd」生成。</p>
           <div className="upload-actions">
             <a className="secondary-action" href="https://github.com/blairlily2006-glitch/Match-3-Game/archive/refs/heads/main.zip"><Download />下载本机版</a>
             <a className="secondary-action" href="http://127.0.0.1:5173/create" target="_blank" rel="noreferrer"><Sparkles />打开本机版</a>

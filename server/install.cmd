@@ -6,6 +6,7 @@ if errorlevel 1 goto missing
 if not exist "node_modules\vite\bin\vite.js" goto install
 if not exist "node_modules\sharp\package.json" goto install
 if not exist "node_modules\onnxruntime-node\package.json" goto install
+if not exist "node_modules\qrcode-generator\package.json" goto install
 popd
 exit /b 0
 

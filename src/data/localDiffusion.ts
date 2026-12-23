@@ -1,4 +1,5 @@
 import { healing, maxPhotoBytes, type Options, type Subject } from './healingAnime'
+import { remoteRedraw, type Pairing } from './remote'
 
 const endpoint = '/__local/healing'
 const isLocal = location.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(location.hostname)
@@ -14,11 +15,12 @@ export async function supportsHealing(): Promise<boolean> {
 }
 
 export async function redrawPhoto(file: Blob, subject: Subject, options: Options,
-  report: (status: string) => void, signal: AbortSignal): Promise<Blob> {
-  if (!isLocal) throw new Error('请在本机版启动治愈系动画。')
+  report: (status: string) => void, signal: AbortSignal, pair?: Pairing): Promise<Blob> {
   if (!file.size || file.size > maxPhotoBytes) throw new Error('照片为空或超过 25 MB。')
   const query = new URLSearchParams({ subject })
   for (const [key, value] of Object.entries(options)) query.set(key, String(value))
+  if (pair) return remoteRedraw(pair, file, query, report, signal)
+  if (!isLocal) throw new Error('请先连接重绘电脑。')
   const response = await fetch(`${endpoint}?${query}`, {
     method: 'POST', mode: 'same-origin', redirect: 'error', signal,
     body: file.slice(0, file.size, 'application/octet-stream'),
