@@ -187,6 +187,8 @@ function trimMask(frame: ImageData) {
 
 // One worker per creation page. The page awaits each image before sending the next.
 export class BrowserRedraw {
+  constructor(private readonly onStatus?: (status: string) => void) {}
+
   private worker?: Worker
   private downloads?: AbortController
   private ready = new Map<Model, boolean>()
@@ -203,7 +205,12 @@ export class BrowserRedraw {
       delete window.redrawPreload
       worker.onerror = worker.onmessageerror = () => this.close()
       worker.onmessage = ({ data }: MessageEvent<RedrawEvent>) => {
-        if ('ready' in data) this.ready.set(data.ready, data.loaded)
+        if ('ready' in data) {
+          this.ready.set(data.ready, data.loaded)
+          if (this.ready.size === Object.keys(names).length) {
+            this.onStatus?.(this.ready.get('facepaint') ? '动画模型已就绪' : '轻量重绘可用')
+          }
+        }
         this.notify?.(data)
       }
       this.downloads = new AbortController()
@@ -220,7 +227,9 @@ export class BrowserRedraw {
       const controller = pending?.controller ?? new AbortController()
       const stop = () => controller.abort()
       signal.addEventListener('abort', stop)
-      const timer = setTimeout(stop, 18000)
+      // This is a background transfer limit, independent of the preview deadline.
+      // A slow cellular link may need over a minute for the two largest files.
+      const timer = setTimeout(stop, resource === 'facepaint' || resource === 'u2netp' ? 90000 : 30000)
       try {
         const response = await (pending?.response ?? fetch(url, {
           signal: controller.signal, cache: attempt ? 'reload' : import.meta.env.PROD ? 'force-cache' : 'default',
@@ -247,6 +256,7 @@ export class BrowserRedraw {
   close() {
     this.notify?.()
     this.ready.clear()
+    this.onStatus?.('')
     this.downloads?.abort()
     this.downloads = undefined
     this.worker?.terminate()

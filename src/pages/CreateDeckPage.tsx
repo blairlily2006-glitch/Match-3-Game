@@ -58,7 +58,8 @@ export function CreateDeckPage() {
   const [connecting, setConnecting] = useState(false)
   const [pairError, setPairError] = useState('')
   const browser = local === false && !paired
-  const [engine] = useState(() => new BrowserRedraw())
+  const [modelStatus, setModelStatus] = useState('')
+  const [engine] = useState(() => new BrowserRedraw(setModelStatus))
   const task = useRef<AbortController | null>(null)
   const [library, setLibrary] = useState(search.has('library'))
   const [lastSaved, setLastSaved] = useState<string>()
@@ -358,7 +359,7 @@ export function CreateDeckPage() {
       <section className="dream-settings">
         {local === undefined ? <p>正在准备 AI…</p> : <>
           {browser && <>
-            <p>设备端 AI · 首次加载约 4 MB，照片不上传。</p>
+            <p aria-live="polite">设备端 AI · {modelStatus || '首次加载约 4 MB'}，照片不上传。</p>
             <div className="style-switch" role="group" aria-label="画面范围">
               <button aria-pressed={!scene} disabled={busy} onClick={() => setScene(false)}>自动抠图</button>
               <button aria-pressed={scene} disabled={busy} onClick={() => setScene(true)}>保留全景</button>
